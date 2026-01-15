@@ -5,17 +5,20 @@ from pathlib import Path
 
 from todo_bot.storage import (
     NoteContext,
+    PendingInput,
     add_quick_note,
     add_recurring_daily,
     add_recurring_dow,
     add_task,
     cleanup_done_tasks,
+    clear_pending_input,
     delete_note,
     delete_recurring_rule,
     delete_task,
     edit_note,
     generate_recurring_tasks_for_date,
     get_note_context,
+    get_pending_input,
     list_done_tasks_range,
     list_inbox_tasks,
     list_quick_notes,
@@ -23,6 +26,7 @@ from todo_bot.storage import (
     list_tasks_for_date,
     list_tasks_next_days,
     move_task,
+    set_pending_input,
     update_task_status,
 )
 
@@ -218,3 +222,27 @@ def test_cleanup_no_old_tasks(tmp_path: Path) -> None:
 
     deleted = cleanup_done_tasks(tmp_path, older_than_days=30)
     assert deleted == 0
+
+
+def test_pending_input_roundtrip(tmp_path: Path) -> None:
+    assert get_pending_input(tmp_path, user_id=1) is None
+
+    set_pending_input(
+        tmp_path, user_id=1, pending=PendingInput(kind="add_task", due=date(2026, 1, 15))
+    )
+    pending = get_pending_input(tmp_path, user_id=1)
+    assert pending is not None
+    assert pending.kind == "add_task"
+    assert pending.due == date(2026, 1, 15)
+
+    clear_pending_input(tmp_path, user_id=1)
+    assert get_pending_input(tmp_path, user_id=1) is None
+
+
+def test_quick_notes_old_format_supported(tmp_path: Path) -> None:
+    path = tmp_path / "notes" / "2026-01-15.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("- 09:30 legacy note\n", encoding="utf-8")
+
+    items = list_quick_notes(tmp_path, day=date(2026, 1, 15), limit=10)
+    assert items == ["- 09:30 legacy note"]

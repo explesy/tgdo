@@ -22,7 +22,9 @@
   - редактирование/удаление: `/note_edit`, `/note_del`, `/note_show`, `/note_context`
 - UI:
   - меню навигации (reply keyboard) в `/start` (emoji‑кнопки)
-  - inline‑кнопки `Done/Undo` + пагинация в `/today` и `/on`
+  - inline‑кнопки `Done/Undo`, `Copy`, `Del`, `Move` + пагинация в `/today` и `/on`
+  - фильтры `all/open/done`, `Refresh`, `Stats`
+  - `Add task` / `Add note` (ожидание ввода, отмена через `/cancel`)
 - Архив:
   - `/archive` (выполненные задачи за период/дату)
   - `/cleanup` (очистка выполненных задач старше N дней)

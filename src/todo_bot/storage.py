@@ -97,6 +97,66 @@ def _write_json_atomic(path: Path, data: object) -> None:
     os.replace(tmp_path, path)
 
 
+@dataclass(frozen=True)
+class PendingInput:
+    kind: str  # "add_task" | "add_note"
+    due: date
+
+
+def _ui_state_path(storage_root: Path) -> Path:
+    return storage_root / "ui_state.json"
+
+
+def get_pending_input(storage_root: Path, *, user_id: int) -> PendingInput | None:
+    ensure_storage(storage_root)
+    path = _ui_state_path(storage_root)
+    if not path.exists():
+        return None
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        return None
+    raw = data.get(str(user_id))
+    if not isinstance(raw, dict):
+        return None
+    kind = raw.get("kind")
+    due_raw = raw.get("due")
+    if kind not in {"add_task", "add_note"} or not isinstance(due_raw, str):
+        return None
+    try:
+        due = date.fromisoformat(due_raw)
+    except ValueError:
+        return None
+    return PendingInput(kind=str(kind), due=due)
+
+
+def set_pending_input(storage_root: Path, *, user_id: int, pending: PendingInput) -> None:
+    ensure_storage(storage_root)
+    path = _ui_state_path(storage_root)
+    data: dict[str, object] = {}
+    if path.exists():
+        current = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(current, dict):
+            data = dict(current)
+    data[str(user_id)] = {"kind": pending.kind, "due": pending.due.isoformat()}
+    _write_json_atomic(path, data)
+
+
+def clear_pending_input(storage_root: Path, *, user_id: int) -> None:
+    ensure_storage(storage_root)
+    path = _ui_state_path(storage_root)
+    if not path.exists():
+        return
+    current = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(current, dict):
+        _write_json_atomic(path, {})
+        return
+    if str(user_id) not in current:
+        return
+    current2 = dict(current)
+    del current2[str(user_id)]
+    _write_json_atomic(path, current2)
+
+
 def append_line(path: Path, line: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as f:
