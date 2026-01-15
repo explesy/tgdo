@@ -9,14 +9,21 @@ from aiogram.types import CallbackQuery, Message
 from .config import Config
 from .parsing import parse_date, split_date_suffix
 from .storage import (
+    NoteContext,
     RecurringRule,
     add_quick_note,
     add_recurring_daily,
     add_recurring_dow,
     add_task,
+    cleanup_done_tasks,
+    delete_note,
     delete_recurring_rule,
     delete_task,
+    edit_note,
+    find_note,
     generate_recurring_tasks_for_date,
+    get_note_context,
+    list_done_tasks_range,
     list_inbox_tasks,
     list_quick_notes,
     list_recurring_rules,
@@ -117,12 +124,18 @@ def make_router(config: Config) -> Router:
             "/undo <id> — mark open\n"
             "/move <id> YYYY-MM-DD|DD.MM[.YYYY] — move task\n"
             "/del <id> — delete task\n"
+            "/archive [today|week|month|YYYY-MM-DD] — completed tasks\n"
+            "/cleanup [days] — delete old completed tasks (default: 30)\n"
             "/repeat daily <text> — add daily recurring task\n"
             "/repeat dow mon,wed,fri <text> — add weekly recurring task\n"
             "/repeats — list recurring rules\n"
             "/repeat_del <id> — delete recurring rule\n"
             "/note <text> — quick note\n"
             "/notes [n] — last quick notes today\n"
+            "/note_edit <id> <text> — edit note\n"
+            "/note_del <id> — delete note\n"
+            "/note_show <id> — show note\n"
+            "/note_context <id> — show note context\n"
             "\n"
             "Plain message → add task to inbox (supports `@YYYY-MM-DD` or `@DD.MM[.YYYY]`).\n"
             "`!text` → quick note."
@@ -323,6 +336,58 @@ def make_router(config: Config) -> Router:
         ok = move_task(config.storage_root, int(parts[1]), new_due=new_due)
         await message.answer("Moved." if ok else "Task not found.")
 
+    @router.message(Command("archive"))
+    async def archive_cmd(message: Message) -> None:
+        if not _is_owner(message, config):
+            await message.answer("Access denied.")
+            return
+        parts = (message.text or "").split(maxsplit=1)
+        period = parts[1].strip() if len(parts) > 1 else "week"
+        
+        from datetime import timedelta
+        
+        end_date = date.today()
+        if period == "today":
+            start_date = date.today()
+        elif period == "week":
+            start_date = date.today() - timedelta(days=7)
+        elif period == "month":
+            start_date = date.today() - timedelta(days=30)
+        else:
+            # Пробуем распарсить как дату
+            parsed = parse_date(period)
+            if parsed:
+                start_date = parsed
+                end_date = parsed
+            else:
+                await message.answer("Invalid period. Use: today, week, month, or YYYY-MM-DD")
+                return
+        
+        items = list_done_tasks_range(config.storage_root, start=start_date, end=end_date)
+        if not items:
+            await message.answer(f"No completed tasks in archive ({period}).")
+            return
+        
+        lines: list[str] = [f"Archive ({period}):"]
+        for day, tasks in items:
+            lines.append(f"\n{day.isoformat()}:")
+            lines.extend(_fmt_task_line(t.id, t.done, t.text) for t in tasks)
+        
+        await message.answer("\n".join(lines))
+
+    @router.message(Command("cleanup"))
+    async def cleanup_cmd(message: Message) -> None:
+        if not _is_owner(message, config):
+            await message.answer("Access denied.")
+            return
+        parts = (message.text or "").split(maxsplit=1)
+        days = 30
+        if len(parts) > 1 and parts[1].isdigit():
+            days = max(1, int(parts[1]))
+        
+        deleted_count = cleanup_done_tasks(config.storage_root, older_than_days=days)
+        await message.answer(f"Cleaned up {deleted_count} completed tasks older than {days} days.")
+
     @router.message(Command("note"))
     async def note_cmd(message: Message) -> None:
         if not _is_owner(message, config):
@@ -332,8 +397,17 @@ def make_router(config: Config) -> Router:
         if len(text) < 2 or not text[1].strip():
             await message.answer("Usage: /note <text>")
             return
-        add_quick_note(config.storage_root, text[1].strip())
-        await message.answer("Noted.")
+        
+        # Сохраняем контекст, если есть reply
+        context = None
+        if message.reply_to_message:
+            context = NoteContext(
+                chat_id=message.reply_to_message.chat.id if message.reply_to_message.chat else None,
+                message_id=message.reply_to_message.message_id,
+            )
+        
+        note = add_quick_note(config.storage_root, text[1].strip(), context=context)
+        await message.answer(f"Noted. (ID: {note.id})")
 
     @router.message(Command("notes"))
     async def notes_cmd(message: Message) -> None:
@@ -349,6 +423,77 @@ def make_router(config: Config) -> Router:
             await message.answer("No quick notes today.")
             return
         await message.answer("Notes (today):\n" + "\n".join(items))
+
+    @router.message(Command("note_edit"))
+    async def note_edit_cmd(message: Message) -> None:
+        if not _is_owner(message, config):
+            await message.answer("Access denied.")
+            return
+        parts = (message.text or "").split(maxsplit=2)
+        if len(parts) < 3 or not parts[1].isdigit():
+            await message.answer("Usage: /note_edit <id> <new_text>")
+            return
+        note_id = int(parts[1])
+        new_text = parts[2].strip()
+        updated = edit_note(config.storage_root, note_id, new_text)
+        if not updated:
+            await message.answer("Note not found.")
+            return
+        await message.answer(f"Note {note_id} updated.")
+
+    @router.message(Command("note_del"))
+    async def note_del_cmd(message: Message) -> None:
+        if not _is_owner(message, config):
+            await message.answer("Access denied.")
+            return
+        parts = (message.text or "").split(maxsplit=1)
+        if len(parts) < 2 or not parts[1].isdigit():
+            await message.answer("Usage: /note_del <id>")
+            return
+        note_id = int(parts[1])
+        ok = delete_note(config.storage_root, note_id)
+        await message.answer("Deleted." if ok else "Note not found.")
+
+    @router.message(Command("note_show"))
+    async def note_show_cmd(message: Message) -> None:
+        if not _is_owner(message, config):
+            await message.answer("Access denied.")
+            return
+        parts = (message.text or "").split(maxsplit=1)
+        if len(parts) < 2 or not parts[1].isdigit():
+            await message.answer("Usage: /note_show <id>")
+            return
+        note_id = int(parts[1])
+        found = find_note(config.storage_root, note_id)
+        if not found:
+            await message.answer("Note not found.")
+            return
+        time_str = found.note.created_at.strftime("%H:%M")
+        await message.answer(f"Note {note_id} ({time_str}):\n{found.note.text}")
+
+    @router.message(Command("note_context"))
+    async def note_context_cmd(message: Message) -> None:
+        if not _is_owner(message, config):
+            await message.answer("Access denied.")
+            return
+        parts = (message.text or "").split(maxsplit=1)
+        if len(parts) < 2 or not parts[1].isdigit():
+            await message.answer("Usage: /note_context <id>")
+            return
+        note_id = int(parts[1])
+        context = get_note_context(config.storage_root, note_id)
+        if not context:
+            await message.answer(f"Note {note_id} has no context.")
+            return
+        parts_list: list[str] = [f"Note {note_id} context:"]
+        if context.chat_id:
+            parts_list.append(f"Chat ID: {context.chat_id}")
+        if context.message_id:
+            parts_list.append(f"Message ID: {context.message_id}")
+            # Формируем ссылку на сообщение
+            if context.chat_id:
+                parts_list.append(f"Link: https://t.me/c/{str(context.chat_id)[4:]}/{context.message_id}")
+        await message.answer("\n".join(parts_list))
 
     @router.message()
     async def fallback_text(message: Message) -> None:
@@ -375,8 +520,15 @@ def make_router(config: Config) -> Router:
             await repeats(message)
             return
         if text.startswith("!"):
-            add_quick_note(config.storage_root, text[1:].strip() or "…")
-            await message.answer("Noted.")
+            # Сохраняем контекст, если есть reply
+            context = None
+            if message.reply_to_message:
+                context = NoteContext(
+                    chat_id=message.reply_to_message.chat.id if message.reply_to_message.chat else None,
+                    message_id=message.reply_to_message.message_id,
+                )
+            note = add_quick_note(config.storage_root, text[1:].strip() or "…", context=context)
+            await message.answer(f"Noted. (ID: {note.id})")
             return
         cleaned, due = split_date_suffix(text)
         task = add_task(config.storage_root, cleaned, due=due)

@@ -5,10 +5,12 @@ import os
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 TASK_LINE_RE = re.compile(r"^- \[(?P<done>[ xX])\] \((?P<id>\d+)\) (?P<text>.+?)\s*$")
+NOTE_LINE_RE = re.compile(r"^- \((?P<id>\d+)\) (?P<time>\d{2}:\d{2}) (?P<text>.+?)\s*$")
+NOTE_LINE_OLD_RE = re.compile(r"^- (?P<time>\d{2}:\d{2}) (?P<text>.+?)\s*$")
 
 
 @dataclass(frozen=True)
@@ -16,6 +18,13 @@ class Task:
     id: int
     text: str
     done: bool
+
+
+@dataclass(frozen=True)
+class Note:
+    id: int
+    text: str
+    created_at: datetime
 
 
 def ensure_storage(storage_root: Path) -> None:
@@ -42,8 +51,12 @@ def _meta_path(storage_root: Path) -> Path:
 def _read_meta(storage_root: Path) -> dict:
     path = _meta_path(storage_root)
     if not path.exists():
-        return {"next_task_id": 1, "next_rule_id": 1}
-    return json.loads(path.read_text(encoding="utf-8"))
+        return {"next_task_id": 1, "next_rule_id": 1, "next_note_id": 1}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    # Добавляем next_note_id для обратной совместимости
+    if "next_note_id" not in data:
+        data["next_note_id"] = 1
+    return data
 
 
 def _write_meta_atomic(storage_root: Path, meta: dict) -> None:
@@ -65,6 +78,14 @@ def next_rule_id(storage_root: Path) -> int:
     meta = _read_meta(storage_root)
     next_id = int(meta.get("next_rule_id", 1))
     meta["next_rule_id"] = next_id + 1
+    _write_meta_atomic(storage_root, meta)
+    return next_id
+
+
+def next_note_id(storage_root: Path) -> int:
+    meta = _read_meta(storage_root)
+    next_id = int(meta.get("next_note_id", 1))
+    meta["next_note_id"] = next_id + 1
     _write_meta_atomic(storage_root, meta)
     return next_id
 
@@ -278,11 +299,52 @@ def add_task(storage_root: Path, text: str, due: date | None) -> Task:
     return Task(id=task_id, text=text, done=False)
 
 
-def add_quick_note(storage_root: Path, text: str, now: datetime | None = None) -> None:
+@dataclass(frozen=True)
+class NoteContext:
+    chat_id: int | None
+    message_id: int | None
+
+
+def _notes_meta_path(storage_root: Path) -> Path:
+    return storage_root / "notes_meta.json"
+
+
+def _read_notes_meta(storage_root: Path) -> dict[str, dict]:
+    path = _notes_meta_path(storage_root)
+    if not path.exists():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        return {}
+    return {str(k): v for k, v in data.items() if isinstance(v, dict)}
+
+
+def _write_notes_meta(storage_root: Path, meta: dict[str, dict]) -> None:
+    _write_json_atomic(_notes_meta_path(storage_root), meta)
+
+
+def add_quick_note(
+    storage_root: Path,
+    text: str,
+    now: datetime | None = None,
+    context: NoteContext | None = None,
+) -> Note:
     ensure_storage(storage_root)
     now = now or datetime.now()
+    note_id = next_note_id(storage_root)
     path = notes_for_date_path(storage_root, now.date())
-    append_line(path, f"- {now.strftime('%H:%M')} {text}")
+    append_line(path, f"- ({note_id}) {now.strftime('%H:%M')} {text}")
+    
+    # Сохраняем контекст, если есть
+    if context and (context.chat_id is not None or context.message_id is not None):
+        meta = _read_notes_meta(storage_root)
+        meta[str(note_id)] = {
+            "chat_id": context.chat_id,
+            "message_id": context.message_id,
+        }
+        _write_notes_meta(storage_root, meta)
+    
+    return Note(id=note_id, text=text, created_at=now)
 
 
 def _all_task_files(storage_root: Path) -> list[Path]:
@@ -375,8 +437,187 @@ def list_tasks_next_days(
     return result
 
 
+@dataclass(frozen=True)
+class NoteLocation:
+    path: Path
+    line_index: int
+    note: Note
+
+
+def parse_notes(lines: Iterable[str]) -> list[Note]:
+    notes: list[Note] = []
+    for line in lines:
+        # Пробуем новый формат с ID
+        match = NOTE_LINE_RE.match(line)
+        if match:
+            try:
+                note_id = int(match.group("id"))
+                time_str = match.group("time")
+                text = match.group("text")
+                # Парсим время для создания datetime
+                hour, minute = map(int, time_str.split(":"))
+                # Используем сегодняшнюю дату (точная дата не важна для парсинга)
+                created_at = datetime.now().replace(hour=hour, minute=minute, second=0, microsecond=0)
+                notes.append(Note(id=note_id, text=text, created_at=created_at))
+            except (ValueError, IndexError):
+                continue
+            continue
+        # Старый формат без ID (для обратной совместимости)
+        match_old = NOTE_LINE_OLD_RE.match(line)
+        if match_old:
+            try:
+                time_str = match_old.group("time")
+                text = match_old.group("text")
+                hour, minute = map(int, time_str.split(":"))
+                created_at = datetime.now().replace(hour=hour, minute=minute, second=0, microsecond=0)
+                # Присваиваем временный ID для старых заметок
+                notes.append(Note(id=-1, text=text, created_at=created_at))
+            except (ValueError, IndexError):
+                continue
+    return notes
+
+
+def find_note(storage_root: Path, note_id: int) -> NoteLocation | None:
+    ensure_storage(storage_root)
+    # Ищем во всех файлах заметок
+    notes_dir = storage_root / "notes"
+    if not notes_dir.exists():
+        return None
+    
+    for note_file in sorted(notes_dir.glob("*.md")):
+        lines = read_lines(note_file)
+        for index, line in enumerate(lines):
+            match = NOTE_LINE_RE.match(line)
+            if not match:
+                continue
+            if int(match.group("id")) != note_id:
+                continue
+            try:
+                time_str = match.group("time")
+                text = match.group("text")
+                hour, minute = map(int, time_str.split(":"))
+                created_at = datetime.now().replace(hour=hour, minute=minute, second=0, microsecond=0)
+                note = Note(id=note_id, text=text, created_at=created_at)
+                return NoteLocation(path=note_file, line_index=index, note=note)
+            except (ValueError, IndexError):
+                continue
+    return None
+
+
+def edit_note(storage_root: Path, note_id: int, new_text: str) -> Note | None:
+    found = find_note(storage_root, note_id)
+    if not found:
+        return None
+    lines = read_lines(found.path)
+    # Обновляем строку с новым текстом
+    time_str = found.note.created_at.strftime("%H:%M")
+    lines[found.line_index] = f"- ({note_id}) {time_str} {new_text}"
+    write_lines_atomic(found.path, lines)
+    updated_note = Note(id=note_id, text=new_text, created_at=found.note.created_at)
+    return updated_note
+
+
+def delete_note(storage_root: Path, note_id: int) -> bool:
+    found = find_note(storage_root, note_id)
+    if not found:
+        return False
+    lines = read_lines(found.path)
+    del lines[found.line_index]
+    write_lines_atomic(found.path, lines)
+    
+    # Удаляем контекст из метаданных
+    meta = _read_notes_meta(storage_root)
+    if str(note_id) in meta:
+        del meta[str(note_id)]
+        _write_notes_meta(storage_root, meta)
+    
+    return True
+
+
+def get_note_context(storage_root: Path, note_id: int) -> NoteContext | None:
+    meta = _read_notes_meta(storage_root)
+    note_meta = meta.get(str(note_id))
+    if not note_meta:
+        return None
+    return NoteContext(
+        chat_id=note_meta.get("chat_id"),
+        message_id=note_meta.get("message_id"),
+    )
+
+
 def list_quick_notes(storage_root: Path, day: date, limit: int = 20) -> list[str]:
     path = notes_for_date_path(storage_root, day)
     lines = read_lines(path)
-    items = [line for line in lines if line.strip().startswith("- ")]
+    # Поддерживаем оба формата для обратной совместимости
+    items: list[str] = []
+    for line in lines:
+        if NOTE_LINE_RE.match(line) or NOTE_LINE_OLD_RE.match(line):
+            items.append(line)
     return items[-limit:]
+
+
+def list_notes_for_date(storage_root: Path, day: date) -> list[Note]:
+    path = notes_for_date_path(storage_root, day)
+    return parse_notes(read_lines(path))
+
+
+def list_done_tasks_for_date(storage_root: Path, due: date) -> list[Task]:
+    """Возвращает только выполненные задачи на дату."""
+    tasks = list_tasks_for_date(storage_root, due)
+    return [t for t in tasks if t.done]
+
+
+def list_done_tasks_range(
+    storage_root: Path, *, start: date, end: date
+) -> list[tuple[date, list[Task]]]:
+    """Возвращает выполненные задачи в диапазоне дат."""
+    result: list[tuple[date, list[Task]]] = []
+    current = start
+    while current <= end:
+        done_tasks = list_done_tasks_for_date(storage_root, current)
+        if done_tasks:
+            result.append((current, done_tasks))
+        current = date.fromordinal(current.toordinal() + 1)
+    return result
+
+
+def cleanup_done_tasks(storage_root: Path, older_than_days: int = 30) -> int:
+    """Удаляет выполненные задачи старше указанного количества дней."""
+    cutoff_date = date.today() - timedelta(days=older_than_days)
+    deleted_count = 0
+    
+    for path in _all_task_files(storage_root):
+        lines = read_lines(path)
+        new_lines: list[str] = []
+        changed = False
+        
+        for line in lines:
+            match = TASK_LINE_RE.match(line)
+            if not match:
+                new_lines.append(line)
+                continue
+            
+            done = match.group("done").strip().lower() == "x"
+            
+            # Если задача выполнена, проверяем дату файла
+            if done:
+                # Пытаемся определить дату из имени файла
+                if path.name == "inbox.md":
+                    # Задачи в inbox не удаляем по дате
+                    new_lines.append(line)
+                else:
+                    try:
+                        file_date = date.fromisoformat(path.stem)
+                        if file_date < cutoff_date:
+                            changed = True
+                            deleted_count += 1
+                            continue
+                    except ValueError:
+                        pass
+            
+            new_lines.append(line)
+        
+        if changed:
+            write_lines_atomic(path, new_lines)
+    
+    return deleted_count
