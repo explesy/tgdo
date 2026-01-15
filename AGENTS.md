@@ -24,4 +24,5 @@
 - Format: `uv run ruff format .`
 - Mypy: `uv run mypy src`
 - Smoke: `uv run python -m py_compile $(find src -name '*.py')`
-- Unit tests: `uv run python -m unittest discover -s tests`
+- Tests + coverage: `uv run pytest`
+- Security: `uv run bandit -q -r src`
