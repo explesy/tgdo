@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import tempfile
-import unittest
 from datetime import date, datetime
 from pathlib import Path
 
@@ -17,40 +15,36 @@ from todo_bot.storage import (
 )
 
 
-class TestStorage(unittest.TestCase):
-    def test_task_lifecycle(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            task = add_task(root, "hello", due=None)
-            self.assertEqual(task.id, 1)
+def test_task_lifecycle(tmp_path: Path) -> None:
+    task = add_task(tmp_path, "hello", due=None)
+    assert task.id == 1
 
-            inbox = list_inbox_tasks(root)
-            self.assertEqual(len(inbox), 1)
-            self.assertFalse(inbox[0].done)
+    inbox = list_inbox_tasks(tmp_path)
+    assert len(inbox) == 1
+    assert inbox[0].done is False
 
-            updated = update_task_status(root, task.id, done=True)
-            self.assertIsNotNone(updated)
-            self.assertTrue(updated.task.done)
+    updated = update_task_status(tmp_path, task.id, done=True)
+    assert updated is not None
+    assert updated.task.done is True
 
-            ok = move_task(root, task.id, new_due=date(2026, 1, 15))
-            self.assertTrue(ok)
+    ok = move_task(tmp_path, task.id, new_due=date(2026, 1, 15))
+    assert ok is True
 
-            inbox2 = list_inbox_tasks(root)
-            self.assertEqual(len(inbox2), 0)
+    inbox2 = list_inbox_tasks(tmp_path)
+    assert len(inbox2) == 0
 
-            scheduled = list_tasks_for_date(root, date(2026, 1, 15))
-            self.assertEqual(len(scheduled), 1)
-            self.assertTrue(scheduled[0].done)
+    scheduled = list_tasks_for_date(tmp_path, date(2026, 1, 15))
+    assert len(scheduled) == 1
+    assert scheduled[0].done is True
 
-            deleted = delete_task(root, task.id)
-            self.assertTrue(deleted)
-            scheduled2 = list_tasks_for_date(root, date(2026, 1, 15))
-            self.assertEqual(len(scheduled2), 0)
+    deleted = delete_task(tmp_path, task.id)
+    assert deleted is True
+    scheduled2 = list_tasks_for_date(tmp_path, date(2026, 1, 15))
+    assert len(scheduled2) == 0
 
-    def test_quick_notes(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            add_quick_note(root, "note 1", now=datetime(2026, 1, 15, 9, 30))
-            add_quick_note(root, "note 2", now=datetime(2026, 1, 15, 9, 31))
-            items = list_quick_notes(root, day=date(2026, 1, 15), limit=10)
-            self.assertEqual(items, ["- 09:30 note 1", "- 09:31 note 2"])
+
+def test_quick_notes(tmp_path: Path) -> None:
+    add_quick_note(tmp_path, "note 1", now=datetime(2026, 1, 15, 9, 30))
+    add_quick_note(tmp_path, "note 2", now=datetime(2026, 1, 15, 9, 31))
+    items = list_quick_notes(tmp_path, day=date(2026, 1, 15), limit=10)
+    assert items == ["- 09:30 note 1", "- 09:31 note 2"]

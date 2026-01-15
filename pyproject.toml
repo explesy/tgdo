@@ -16,7 +16,12 @@ package = true
 
 [dependency-groups]
 dev = [
+    "bandit>=1.9.2",
+    "coverage>=7.13.1",
     "mypy>=1.19.1",
+    "pre-commit>=4.5.1",
+    "pytest>=9.0.2",
+    "pytest-cov>=7.0.0",
     "ruff>=0.14.13",
 ]
 
@@ -35,3 +40,24 @@ warn_unused_ignores = true
 warn_redundant_casts = true
 warn_unreachable = true
 ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = [
+  "-q",
+  "--cov=todo_bot",
+  "--cov-report=term-missing",
+  "--cov-fail-under=85",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["todo_bot"]
+omit = [
+  "src/todo_bot/app.py",
+  "src/todo_bot/handlers.py",
+]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true

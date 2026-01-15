@@ -13,3 +13,11 @@ storage/
 *.egg-info/
 
 .env
+
+# Coverage
+.coverage
+htmlcov/
+coverage.xml
+
+# Pytest
+.pytest_cache/

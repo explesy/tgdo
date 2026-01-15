@@ -22,31 +22,17 @@
 - Идемпотентность апдейтов Telegram и файловые блокировки на запись (для безопасной конкуренции).
 - Inline-кнопки для done/undo/move.
 
-## Документы
-
-- `01_scope.md` — цель, сценарии, принципы
-- `02_requirements.md` — требования (MVP и далее)
-- `03_commands.md` — команды и UX (отмечено, что реализовано)
-- `04_data_model.md` — модель данных + формат Markdown
-- `05_architecture.md` — компоненты и технические решения
-- `06_roadmap.md` — план работ
-- `07_storage.md` — хранение в Markdown
-
 ## Тесты и покрытие
 
-На старте используются встроенные unit-тесты (`unittest`) без дополнительных зависимостей.
+Тесты — `pytest` + `pytest-cov`.
 
 Запуск:
 
 ```bash
-uv run python -m unittest discover -s tests
+uv run pytest
 ```
 
-Текущее покрытие (минимум):
-
-- парсинг суффикса даты `@YYYY-MM-DD`
-- чтение/запись Markdown-хранилища (создание/перенос/удаление задач, заметки)
-- загрузка `.env` файла
+Порог покрытия сейчас включён в конфиге pytest и должен проходить локально и в CI.
 
 ## Линтер, форматтер, статанализ
 
@@ -54,21 +40,20 @@ uv run python -m unittest discover -s tests
 
 - `ruff` — линт + автоформатирование
 - `mypy` — проверка типов
+- `bandit` — security-линт
 
 Команды:
 
 ```bash
-# линт
 uv run ruff check .
-
-# авто-фикс (где возможно)
-uv run ruff check . --fix
-
-# формат
 uv run ruff format .
-
-# типы
 uv run mypy src
+uv run bandit -q -r src
 ```
 
 Док про качество кода: `08_quality.md`.
+
+## Автоматизация
+
+- CI: `.github/workflows/ci.yml`
+- pre-commit: `.pre-commit-config.yaml` (быстрые хуки на commit, тяжёлые — на pre-push)

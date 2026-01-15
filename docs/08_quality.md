@@ -4,16 +4,32 @@
 
 - `ruff` — линт + формат
 - `mypy` — статическая проверка типов
+- `bandit` — security-линт
 
-## Запуск
+## Локальный запуск
 
 ```bash
-uv run ruff check .
 uv run ruff format .
+uv run ruff check .
 uv run mypy src
+uv run bandit -q -r src
+uv run pytest
 ```
 
-## Принципы
+## Pre-commit
 
-- Держать правила простыми, чтобы не тормозить MVP.
-- Ужесточать mypy постепенно, по мере стабилизации.
+Настроен `.pre-commit-config.yaml`:
+
+- на commit: форматирование и быстрые проверки
+- на pre-push: `mypy`, `pytest`, `bandit`
+
+Установка:
+
+```bash
+uv run pre-commit install
+uv run pre-commit install --hook-type pre-push
+```
+
+## CI
+
+GitHub Actions: `.github/workflows/ci.yml`.
