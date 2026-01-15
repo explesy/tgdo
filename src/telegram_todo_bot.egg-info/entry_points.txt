@@ -1,0 +1,2 @@
+[console_scripts]
+todo-bot = todo_bot.app:main

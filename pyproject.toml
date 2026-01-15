@@ -1,0 +1,16 @@
+[project]
+name = "telegram-todo-bot"
+version = "0.1.0"
+description = "Telegram bot for daily TODO and quick notes (Markdown storage)"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+  "aiogram>=3.4.1",
+]
+
+[project.scripts]
+todo-bot = "todo_bot.app:main"
+
+[tool.uv]
+package = true
+

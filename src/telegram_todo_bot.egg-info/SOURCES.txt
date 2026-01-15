@@ -1,0 +1,14 @@
+README.md
+pyproject.toml
+src/telegram_todo_bot.egg-info/PKG-INFO
+src/telegram_todo_bot.egg-info/SOURCES.txt
+src/telegram_todo_bot.egg-info/dependency_links.txt
+src/telegram_todo_bot.egg-info/entry_points.txt
+src/telegram_todo_bot.egg-info/requires.txt
+src/telegram_todo_bot.egg-info/top_level.txt
+src/todo_bot/__init__.py
+src/todo_bot/app.py
+src/todo_bot/config.py
+src/todo_bot/handlers.py
+src/todo_bot/parsing.py
+src/todo_bot/storage.py
