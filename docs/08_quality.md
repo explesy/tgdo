@@ -5,6 +5,7 @@
 - `ruff` — линт + формат
 - `mypy` — статическая проверка типов
 - `bandit` — security-линт
+- `pytest` + `pytest-cov` — тесты и coverage
 
 ## Локальный запуск
 
@@ -15,6 +16,14 @@ uv run mypy src
 uv run bandit -q -r src
 uv run pytest
 ```
+
+## Coverage
+
+- Обычный запуск (с отчётом и порогом из `pyproject.toml`): `uv run pytest`
+- Игнорировать порог (только посмотреть цифры): `uv run pytest --cov-fail-under=0`
+- HTML отчёт: `uv run pytest --cov-report=html` (файл `htmlcov/index.html`)
+- XML отчёт: `uv run pytest --cov-report=xml` (файл `coverage.xml`)
+- Покрытие конкретного модуля: `uv run pytest --cov=todo_bot.storage --cov-report=term-missing`
 
 ## Pre-commit
 
