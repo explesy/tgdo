@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 
 from aiogram import F, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
@@ -141,7 +142,11 @@ def make_router(config: Config) -> Router:
         message: Message, due: date, *, flt: str = FILTER_ALL, offset: int = 0
     ) -> None:
         text, markup = _render_tasks_view(due=due, flt=flt, offset=offset)
-        await message.edit_text(text, reply_markup=markup)
+        try:
+            await message.edit_text(text, reply_markup=markup)
+        except TelegramBadRequest as exc:
+            if "message is not modified" not in str(exc):
+                raise
 
     async def show_next_days(message: Message, days: int) -> None:
         start = date.today()
