@@ -7,7 +7,7 @@ from aiogram.filters import Command
 from aiogram.types import Message
 
 from .config import Config
-from .parsing import split_date_suffix
+from .parsing import parse_date, split_date_suffix
 from .storage import (
     add_quick_note,
     add_task,
@@ -115,10 +115,9 @@ def make_router(config: Config) -> Router:
         if len(parts) < 2:
             await message.answer("Usage: /on YYYY-MM-DD")
             return
-        try:
-            due = date.fromisoformat(parts[1])
-        except ValueError:
-            await message.answer("Invalid date. Use YYYY-MM-DD.")
+        due = parse_date(parts[1])
+        if not due:
+            await message.answer("Invalid date. Use YYYY-MM-DD or DD.MM[.YYYY].")
             return
         tasks = list_tasks_for_date(config.storage_root, due)
         if not tasks:
@@ -212,10 +211,9 @@ def make_router(config: Config) -> Router:
         if len(parts) < 3 or not parts[1].isdigit():
             await message.answer("Usage: /move <id> YYYY-MM-DD")
             return
-        try:
-            new_due = date.fromisoformat(parts[2])
-        except ValueError:
-            await message.answer("Invalid date. Use YYYY-MM-DD.")
+        new_due = parse_date(parts[2])
+        if not new_due:
+            await message.answer("Invalid date. Use YYYY-MM-DD or DD.MM[.YYYY].")
             return
         ok = move_task(config.storage_root, int(parts[1]), new_due=new_due)
         await message.answer("Moved." if ok else "Task not found.")
