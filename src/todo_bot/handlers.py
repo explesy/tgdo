@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from datetime import date
 
-from aiogram import Router
+from aiogram import F, Router
 from aiogram.filters import Command
-from aiogram.types import Message
+from aiogram.types import CallbackQuery, Message
 
 from .config import Config
 from .parsing import parse_date, split_date_suffix
@@ -25,6 +25,7 @@ from .storage import (
     move_task,
     update_task_status,
 )
+from .ui import decode_task_callback, main_menu_keyboard, today_inline_keyboard
 
 DOW_ALIASES: dict[str, int] = {
     "mon": 0,
@@ -70,6 +71,23 @@ def _parse_dow_list(raw: str) -> list[int] | None:
 def make_router(config: Config) -> Router:
     router = Router()
 
+    async def show_next_days(message: Message, days: int) -> None:
+        start = date.today()
+        for offset in range(days):
+            day = date.fromordinal(start.toordinal() + offset)
+            generate_recurring_tasks_for_date(config.storage_root, day)
+        items = list_tasks_next_days(config.storage_root, start=start, days=days)
+        lines: list[str] = [f"Next {days} days (from {start.isoformat()}):"]
+        for day, tasks in items:
+            if not tasks:
+                continue
+            lines.append(f"\n{day.isoformat()}:")
+            lines.extend(_fmt_task_line(t.id, t.done, t.text) for t in tasks)
+        if len(lines) == 1:
+            await message.answer("No scheduled tasks in that range.")
+            return
+        await message.answer("\n".join(lines))
+
     @router.message(Command("start"))
     async def start(message: Message) -> None:
         if not _is_owner(message, config):
@@ -79,7 +97,8 @@ def make_router(config: Config) -> Router:
             "TODO bot is ready.\n"
             "Send a message to add a task to inbox.\n"
             "Use `!text` for a quick note.\n"
-            "Use `/help` for commands."
+            "Use `/help` for commands.",
+            reply_markup=main_menu_keyboard(),
         )
 
     @router.message(Command("help"))
@@ -121,7 +140,10 @@ def make_router(config: Config) -> Router:
             await message.answer("No tasks for today.")
             return
         body = "\n".join(_fmt_task_line(t.id, t.done, t.text) for t in tasks)
-        await message.answer(f"Today ({due.isoformat()}):\n{body}")
+        await message.answer(
+            f"Today ({due.isoformat()}):\n{body}",
+            reply_markup=today_inline_keyboard(due=due, tasks=tasks),
+        )
 
     @router.message(Command("tomorrow"))
     async def tomorrow_add(message: Message) -> None:
@@ -177,21 +199,7 @@ def make_router(config: Config) -> Router:
         days = 7
         if len(parts) == 2 and parts[1].isdigit():
             days = max(1, min(31, int(parts[1])))
-        start = date.today()
-        for offset in range(days):
-            day = date.fromordinal(start.toordinal() + offset)
-            generate_recurring_tasks_for_date(config.storage_root, day)
-        items = list_tasks_next_days(config.storage_root, start=start, days=days)
-        lines: list[str] = [f"Next {days} days (from {start.isoformat()}):"]
-        for day, tasks in items:
-            if not tasks:
-                continue
-            lines.append(f"\n{day.isoformat()}:")
-            lines.extend(_fmt_task_line(t.id, t.done, t.text) for t in tasks)
-        if len(lines) == 1:
-            await message.answer("No scheduled tasks in that range.")
-            return
-        await message.answer("\n".join(lines))
+        await show_next_days(message, days)
 
     @router.message(Command("repeat"))
     async def repeat(message: Message) -> None:
@@ -351,6 +359,21 @@ def make_router(config: Config) -> Router:
         if not text:
             await message.answer("Send text.")
             return
+        if text == "Today":
+            await today(message)
+            return
+        if text == "Inbox":
+            await inbox(message)
+            return
+        if text == "Next 7 days":
+            await show_next_days(message, 7)
+            return
+        if text == "Notes today":
+            await notes_cmd(message)
+            return
+        if text == "Repeats":
+            await repeats(message)
+            return
         if text.startswith("!"):
             add_quick_note(config.storage_root, text[1:].strip() or "…")
             await message.answer("Noted.")
@@ -359,5 +382,37 @@ def make_router(config: Config) -> Router:
         task = add_task(config.storage_root, cleaned, due=due)
         where = due.isoformat() if due else "inbox"
         await message.answer(f"Added ({where}): {task.id}")
+
+    @router.callback_query(F.data.startswith("task:"))
+    async def task_callback(query: CallbackQuery) -> None:
+        if query.from_user.id != config.owner_telegram_id:
+            await query.answer("Access denied.", show_alert=True)
+            return
+        data = query.data or ""
+        parsed = decode_task_callback(data)
+        if not parsed:
+            await query.answer("Invalid action.", show_alert=True)
+            return
+
+        updated = update_task_status(
+            config.storage_root,
+            parsed.task_id,
+            done=(parsed.action == "done"),
+        )
+        if not updated:
+            await query.answer("Task not found.", show_alert=True)
+            return
+
+        tasks = list_tasks_for_date(config.storage_root, parsed.due)
+        body = (
+            "\n".join(_fmt_task_line(t.id, t.done, t.text) for t in tasks) if tasks else "(empty)"
+        )
+        message = query.message
+        if isinstance(message, Message):
+            await message.edit_text(
+                f"Tasks ({parsed.due.isoformat()}):\n{body}",
+                reply_markup=today_inline_keyboard(due=parsed.due, tasks=tasks),
+            )
+        await query.answer("OK")
 
     return router
