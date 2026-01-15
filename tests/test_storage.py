@@ -10,6 +10,7 @@ from todo_bot.storage import (
     list_inbox_tasks,
     list_quick_notes,
     list_tasks_for_date,
+    list_tasks_next_days,
     move_task,
     update_task_status,
 )
@@ -48,3 +49,14 @@ def test_quick_notes(tmp_path: Path) -> None:
     add_quick_note(tmp_path, "note 2", now=datetime(2026, 1, 15, 9, 31))
     items = list_quick_notes(tmp_path, day=date(2026, 1, 15), limit=10)
     assert items == ["- 09:30 note 1", "- 09:31 note 2"]
+
+
+def test_list_tasks_next_days(tmp_path: Path) -> None:
+    add_task(tmp_path, "d0", due=date(2026, 1, 15))
+    add_task(tmp_path, "d2", due=date(2026, 1, 17))
+
+    items = list_tasks_next_days(tmp_path, start=date(2026, 1, 15), days=3)
+    assert [day for day, _ in items] == [date(2026, 1, 15), date(2026, 1, 16), date(2026, 1, 17)]
+    assert [t.text for t in items[0][1]] == ["d0"]
+    assert items[1][1] == []
+    assert [t.text for t in items[2][1]] == ["d2"]

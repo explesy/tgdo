@@ -15,6 +15,7 @@ from .storage import (
     list_inbox_tasks,
     list_quick_notes,
     list_tasks_for_date,
+    list_tasks_next_days,
     move_task,
     update_task_status,
 )
@@ -51,7 +52,10 @@ def make_router(config: Config) -> Router:
             return
         await message.answer(
             "/today — tasks for today\n"
+            "/tomorrow <text> — add task for tomorrow\n"
+            "/add <text> — add task to inbox\n"
             "/on YYYY-MM-DD — tasks for date\n"
+            "/next [n] — tasks for next n days\n"
             "/inbox — tasks without date\n"
             "/done <id> — mark done\n"
             "/undo <id> — mark open\n"
@@ -77,6 +81,31 @@ def make_router(config: Config) -> Router:
         body = "\n".join(_fmt_task_line(t.id, t.done, t.text) for t in tasks)
         await message.answer(f"Today ({due.isoformat()}):\n{body}")
 
+    @router.message(Command("tomorrow"))
+    async def tomorrow_add(message: Message) -> None:
+        if not _is_owner(message, config):
+            await message.answer("Access denied.")
+            return
+        parts = (message.text or "").split(maxsplit=1)
+        if len(parts) < 2 or not parts[1].strip():
+            await message.answer("Usage: /tomorrow <text>")
+            return
+        due = date.fromordinal(date.today().toordinal() + 1)
+        task = add_task(config.storage_root, parts[1].strip(), due=due)
+        await message.answer(f"Added ({due.isoformat()}): {task.id}")
+
+    @router.message(Command("add"))
+    async def add_cmd(message: Message) -> None:
+        if not _is_owner(message, config):
+            await message.answer("Access denied.")
+            return
+        parts = (message.text or "").split(maxsplit=1)
+        if len(parts) < 2 or not parts[1].strip():
+            await message.answer("Usage: /add <text>")
+            return
+        task = add_task(config.storage_root, parts[1].strip(), due=None)
+        await message.answer(f"Added (inbox): {task.id}")
+
     @router.message(Command("on"))
     async def on_date(message: Message) -> None:
         if not _is_owner(message, config):
@@ -97,6 +126,28 @@ def make_router(config: Config) -> Router:
             return
         body = "\n".join(_fmt_task_line(t.id, t.done, t.text) for t in tasks)
         await message.answer(f"{due.isoformat()}:\n{body}")
+
+    @router.message(Command("next"))
+    async def next_days(message: Message) -> None:
+        if not _is_owner(message, config):
+            await message.answer("Access denied.")
+            return
+        parts = (message.text or "").split(maxsplit=1)
+        days = 7
+        if len(parts) == 2 and parts[1].isdigit():
+            days = max(1, min(31, int(parts[1])))
+        start = date.today()
+        items = list_tasks_next_days(config.storage_root, start=start, days=days)
+        lines: list[str] = [f"Next {days} days (from {start.isoformat()}):"]
+        for day, tasks in items:
+            if not tasks:
+                continue
+            lines.append(f"\n{day.isoformat()}:")
+            lines.extend(_fmt_task_line(t.id, t.done, t.text) for t in tasks)
+        if len(lines) == 1:
+            await message.answer("No scheduled tasks in that range.")
+            return
+        await message.answer("\n".join(lines))
 
     @router.message(Command("inbox"))
     async def inbox(message: Message) -> None:

@@ -42,10 +42,15 @@ def test_load_config_from_dotenv(monkeypatch: pytest.MonkeyPatch, tmp_path) -> N
     assert config.storage_root.name == "storage"
 
 
-def test_load_config_missing_token(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_load_config_missing_token(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     monkeypatch.delenv("BOT_TOKEN", raising=False)
     monkeypatch.delenv("OWNER_TELEGRAM_ID", raising=False)
-    monkeypatch.delenv("ENV_FILE", raising=False)
+    monkeypatch.setenv("ENV_FILE", str(tmp_path / "missing.env"))
 
-    with pytest.raises(RuntimeError, match="Missing env BOT_TOKEN"):
-        load_config()
+    cwd = os.getcwd()
+    os.chdir(tmp_path)
+    try:
+        with pytest.raises(RuntimeError, match="Missing env BOT_TOKEN"):
+            load_config()
+    finally:
+        os.chdir(cwd)

@@ -189,6 +189,18 @@ def list_inbox_tasks(storage_root: Path) -> list[Task]:
     return parse_tasks(read_lines(path))
 
 
+def list_tasks_next_days(
+    storage_root: Path, *, start: date, days: int
+) -> list[tuple[date, list[Task]]]:
+    if days <= 0:
+        return []
+    result: list[tuple[date, list[Task]]] = []
+    for offset in range(days):
+        day = date.fromordinal(start.toordinal() + offset)
+        result.append((day, list_tasks_for_date(storage_root, day)))
+    return result
+
+
 def list_quick_notes(storage_root: Path, day: date, limit: int = 20) -> list[str]:
     path = notes_for_date_path(storage_root, day)
     lines = read_lines(path)
