@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date
+
 from aiogram import Router
 from aiogram.filters import Command
 from aiogram.types import Message
@@ -214,4 +215,3 @@ def make_router(config: Config) -> Router:
         await message.answer(f"Added ({where}): {task.id}")
 
     return router
-

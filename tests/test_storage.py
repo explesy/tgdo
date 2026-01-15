@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from datetime import date, datetime
-from pathlib import Path
 import tempfile
 import unittest
+from datetime import date, datetime
+from pathlib import Path
 
 from todo_bot.storage import (
     add_quick_note,

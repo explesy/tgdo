@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import date, datetime
 import json
 import os
-from pathlib import Path
 import re
-from typing import Iterable
-
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import date, datetime
+from pathlib import Path
 
 TASK_LINE_RE = re.compile(r"^- \[(?P<done>[ xX])\] \((?P<id>\d+)\) (?P<text>.+?)\s*$")
 
@@ -195,4 +194,3 @@ def list_quick_notes(storage_root: Path, day: date, limit: int = 20) -> list[str
     lines = read_lines(path)
     items = [line for line in lines if line.strip().startswith("- ")]
     return items[-limit:]
-

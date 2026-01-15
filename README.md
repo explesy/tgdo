@@ -3,7 +3,7 @@
 Личный Telegram-бот для задач и быстрых заметок.
 
 - Хранение: Markdown в `STORAGE_ROOT` (по умолчанию `./storage/`).
-- Конфиг/секреты: через env и/или `.env` файл (по умолчанию ищется `./.env`, можно указать `ENV_FILE`).
+- Конфиг/секреты: через env и/или `.env` файл (по умолчанию `./.env`, можно указать `ENV_FILE`).
 
 ## Требования
 
@@ -41,4 +41,12 @@ uv run todo-bot
 
 ```bash
 uv run python -m unittest discover -s tests
+```
+
+## Качество кода
+
+```bash
+uv run ruff check .
+uv run ruff format .
+uv run mypy src
 ```

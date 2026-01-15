@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+
 from aiogram import Bot, Dispatcher
 
 from .config import load_config
@@ -17,4 +18,3 @@ async def _amain() -> None:
 
 def main() -> None:
     asyncio.run(_amain())
-

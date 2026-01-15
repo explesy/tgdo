@@ -20,6 +20,8 @@
 
 ## Проверки
 
-- Lint/format пока нет.
+- Ruff: `uv run ruff check .`
+- Format: `uv run ruff format .`
+- Mypy: `uv run mypy src`
 - Smoke: `uv run python -m py_compile $(find src -name '*.py')`
 - Unit tests: `uv run python -m unittest discover -s tests`
