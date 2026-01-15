@@ -42,7 +42,7 @@ def _meta_path(storage_root: Path) -> Path:
 def _read_meta(storage_root: Path) -> dict:
     path = _meta_path(storage_root)
     if not path.exists():
-        return {"next_task_id": 1}
+        return {"next_task_id": 1, "next_rule_id": 1}
     return json.loads(path.read_text(encoding="utf-8"))
 
 
@@ -59,6 +59,21 @@ def next_task_id(storage_root: Path) -> int:
     meta["next_task_id"] = next_id + 1
     _write_meta_atomic(storage_root, meta)
     return next_id
+
+
+def next_rule_id(storage_root: Path) -> int:
+    meta = _read_meta(storage_root)
+    next_id = int(meta.get("next_rule_id", 1))
+    meta["next_rule_id"] = next_id + 1
+    _write_meta_atomic(storage_root, meta)
+    return next_id
+
+
+def _write_json_atomic(path: Path, data: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(".tmp")
+    tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp_path, path)
 
 
 def append_line(path: Path, line: str) -> None:
@@ -94,6 +109,165 @@ def parse_tasks(lines: Iterable[str]) -> list[Task]:
             )
         )
     return tasks
+
+
+@dataclass(frozen=True)
+class RecurringRule:
+    id: int
+    kind: str  # "daily" | "dow"
+    text: str
+    dows: list[int]
+    active: bool
+
+
+def _recurring_rules_path(storage_root: Path) -> Path:
+    return storage_root / "recurring_rules.json"
+
+
+def _recurring_instances_path(storage_root: Path) -> Path:
+    return storage_root / "recurring_instances.json"
+
+
+def _read_recurring_rules(storage_root: Path) -> list[object]:
+    path = _recurring_rules_path(storage_root)
+    if not path.exists():
+        return []
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, list):
+        return []
+    return list(data)
+
+
+def _write_recurring_rules(storage_root: Path, rules: list[object]) -> None:
+    _write_json_atomic(_recurring_rules_path(storage_root), rules)
+
+
+def _read_recurring_instances(storage_root: Path) -> dict[str, int]:
+    path = _recurring_instances_path(storage_root)
+    if not path.exists():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        return {}
+    result: dict[str, int] = {}
+    for key, value in data.items():
+        if isinstance(key, str) and isinstance(value, int):
+            result[key] = value
+    return result
+
+
+def _write_recurring_instances(storage_root: Path, instances: dict[str, int]) -> None:
+    _write_json_atomic(_recurring_instances_path(storage_root), instances)
+
+
+def _rule_from_dict(data: dict) -> RecurringRule | None:
+    if not isinstance(data.get("id"), int):
+        return None
+    kind = data.get("kind")
+    text = data.get("text")
+    dows = data.get("dows", [])
+    active = data.get("active", True)
+    if kind not in {"daily", "dow"}:
+        return None
+    if not isinstance(text, str) or not text.strip():
+        return None
+    if not isinstance(dows, list) or any(not isinstance(d, int) for d in dows):
+        return None
+    if not isinstance(active, bool):
+        return None
+    return RecurringRule(
+        id=int(data["id"]), kind=str(kind), text=text.strip(), dows=dows, active=active
+    )
+
+
+def list_recurring_rules(storage_root: Path) -> list[RecurringRule]:
+    ensure_storage(storage_root)
+    rules_raw = _read_recurring_rules(storage_root)
+    rules: list[RecurringRule] = []
+    for item in rules_raw:
+        if not isinstance(item, dict):
+            continue
+        rule = _rule_from_dict(item)
+        if rule:
+            rules.append(rule)
+    return sorted(rules, key=lambda r: r.id)
+
+
+def add_recurring_daily(storage_root: Path, text: str) -> RecurringRule:
+    ensure_storage(storage_root)
+    rule_id = next_rule_id(storage_root)
+    rule = {"id": rule_id, "kind": "daily", "text": text.strip(), "dows": [], "active": True}
+    rules = _read_recurring_rules(storage_root)
+    rules.append(rule)
+    _write_recurring_rules(storage_root, rules)
+    created = _rule_from_dict(rule)
+    if created is None:
+        raise RuntimeError("Failed to create recurring rule")
+    return created
+
+
+def add_recurring_dow(storage_root: Path, text: str, dows: list[int]) -> RecurringRule:
+    ensure_storage(storage_root)
+    rule_id = next_rule_id(storage_root)
+    unique_dows = sorted({d for d in dows if 0 <= d <= 6})
+    rule = {"id": rule_id, "kind": "dow", "text": text.strip(), "dows": unique_dows, "active": True}
+    rules = _read_recurring_rules(storage_root)
+    rules.append(rule)
+    _write_recurring_rules(storage_root, rules)
+    created = _rule_from_dict(rule)
+    if created is None:
+        raise RuntimeError("Failed to create recurring rule")
+    return created
+
+
+def delete_recurring_rule(storage_root: Path, rule_id: int) -> bool:
+    ensure_storage(storage_root)
+    rules = _read_recurring_rules(storage_root)
+    kept: list[object] = []
+    deleted = False
+    for rule in rules:
+        if isinstance(rule, dict) and rule.get("id") == rule_id:
+            deleted = True
+            continue
+        kept.append(rule)
+    if deleted:
+        _write_recurring_rules(storage_root, kept)
+    return deleted
+
+
+def _matches_rule(rule: RecurringRule, day: date) -> bool:
+    if not rule.active:
+        return False
+    if rule.kind == "daily":
+        return True
+    if rule.kind == "dow":
+        return day.weekday() in set(rule.dows)
+    return False
+
+
+def generate_recurring_tasks_for_date(storage_root: Path, day: date) -> list[Task]:
+    ensure_storage(storage_root)
+    rules = list_recurring_rules(storage_root)
+    if not rules:
+        return []
+
+    instances = _read_recurring_instances(storage_root)
+    created: list[Task] = []
+
+    for rule in rules:
+        if not _matches_rule(rule, day):
+            continue
+        key = f"{rule.id}:{day.isoformat()}"
+        if key in instances:
+            continue
+        task = add_task(storage_root, rule.text, due=day)
+        instances[key] = task.id
+        created.append(task)
+
+    if created:
+        _write_recurring_instances(storage_root, instances)
+
+    return created
 
 
 def add_task(storage_root: Path, text: str, due: date | None) -> Task:

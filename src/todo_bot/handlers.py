@@ -9,16 +9,32 @@ from aiogram.types import Message
 from .config import Config
 from .parsing import parse_date, split_date_suffix
 from .storage import (
+    RecurringRule,
     add_quick_note,
+    add_recurring_daily,
+    add_recurring_dow,
     add_task,
+    delete_recurring_rule,
     delete_task,
+    generate_recurring_tasks_for_date,
     list_inbox_tasks,
     list_quick_notes,
+    list_recurring_rules,
     list_tasks_for_date,
     list_tasks_next_days,
     move_task,
     update_task_status,
 )
+
+DOW_ALIASES: dict[str, int] = {
+    "mon": 0,
+    "tue": 1,
+    "wed": 2,
+    "thu": 3,
+    "fri": 4,
+    "sat": 5,
+    "sun": 6,
+}
 
 
 def _is_owner(message: Message, config: Config) -> bool:
@@ -28,6 +44,27 @@ def _is_owner(message: Message, config: Config) -> bool:
 def _fmt_task_line(task_id: int, done: bool, text: str) -> str:
     box = "x" if done else " "
     return f"- [{box}] ({task_id}) {text}"
+
+
+def _fmt_rule(rule: RecurringRule) -> str:
+    if rule.kind == "daily":
+        return f"- ({rule.id}) daily — {rule.text}"
+    if rule.kind == "dow":
+        dows = ",".join(str(d) for d in rule.dows)
+        return f"- ({rule.id}) dow[{dows}] — {rule.text}"
+    return f"- ({rule.id}) {rule.kind} — {rule.text}"
+
+
+def _parse_dow_list(raw: str) -> list[int] | None:
+    items = [part.strip().lower() for part in raw.split(",") if part.strip()]
+    if not items:
+        return None
+    dows: list[int] = []
+    for item in items:
+        if item not in DOW_ALIASES:
+            return None
+        dows.append(DOW_ALIASES[item])
+    return dows
 
 
 def make_router(config: Config) -> Router:
@@ -54,17 +91,21 @@ def make_router(config: Config) -> Router:
             "/today — tasks for today\n"
             "/tomorrow <text> — add task for tomorrow\n"
             "/add <text> — add task to inbox\n"
-            "/on YYYY-MM-DD — tasks for date\n"
+            "/on YYYY-MM-DD|DD.MM[.YYYY] — tasks for date\n"
             "/next [n] — tasks for next n days\n"
             "/inbox — tasks without date\n"
             "/done <id> — mark done\n"
             "/undo <id> — mark open\n"
-            "/move <id> YYYY-MM-DD — move task\n"
+            "/move <id> YYYY-MM-DD|DD.MM[.YYYY] — move task\n"
             "/del <id> — delete task\n"
+            "/repeat daily <text> — add daily recurring task\n"
+            "/repeat dow mon,wed,fri <text> — add weekly recurring task\n"
+            "/repeats — list recurring rules\n"
+            "/repeat_del <id> — delete recurring rule\n"
             "/note <text> — quick note\n"
             "/notes [n] — last quick notes today\n"
             "\n"
-            "Plain message → add task to inbox (supports `@YYYY-MM-DD`).\n"
+            "Plain message → add task to inbox (supports `@YYYY-MM-DD` or `@DD.MM[.YYYY]`).\n"
             "`!text` → quick note."
         )
 
@@ -74,6 +115,7 @@ def make_router(config: Config) -> Router:
             await message.answer("Access denied.")
             return
         due = date.today()
+        generate_recurring_tasks_for_date(config.storage_root, due)
         tasks = list_tasks_for_date(config.storage_root, due)
         if not tasks:
             await message.answer("No tasks for today.")
@@ -136,6 +178,9 @@ def make_router(config: Config) -> Router:
         if len(parts) == 2 and parts[1].isdigit():
             days = max(1, min(31, int(parts[1])))
         start = date.today()
+        for offset in range(days):
+            day = date.fromordinal(start.toordinal() + offset)
+            generate_recurring_tasks_for_date(config.storage_root, day)
         items = list_tasks_next_days(config.storage_root, start=start, days=days)
         lines: list[str] = [f"Next {days} days (from {start.isoformat()}):"]
         for day, tasks in items:
@@ -147,6 +192,58 @@ def make_router(config: Config) -> Router:
             await message.answer("No scheduled tasks in that range.")
             return
         await message.answer("\n".join(lines))
+
+    @router.message(Command("repeat"))
+    async def repeat(message: Message) -> None:
+        if not _is_owner(message, config):
+            await message.answer("Access denied.")
+            return
+        parts = (message.text or "").split(maxsplit=2)
+        if len(parts) < 3:
+            await message.answer("Usage: /repeat daily <text> OR /repeat dow mon,wed,fri <text>")
+            return
+        kind = parts[1].strip().lower()
+        rest = parts[2].strip()
+        if kind == "daily":
+            rule = add_recurring_daily(config.storage_root, rest)
+            await message.answer(f"Repeat rule added: {rule.id}")
+            return
+        if kind == "dow":
+            dow_parts = rest.split(maxsplit=1)
+            if len(dow_parts) < 2:
+                await message.answer("Usage: /repeat dow mon,wed,fri <text>")
+                return
+            dows = _parse_dow_list(dow_parts[0])
+            if dows is None:
+                await message.answer("Invalid days list. Use: mon,tue,wed,thu,fri,sat,sun")
+                return
+            rule = add_recurring_dow(config.storage_root, dow_parts[1].strip(), dows)
+            await message.answer(f"Repeat rule added: {rule.id}")
+            return
+        await message.answer("Unknown repeat kind. Use: daily or dow")
+
+    @router.message(Command("repeats"))
+    async def repeats(message: Message) -> None:
+        if not _is_owner(message, config):
+            await message.answer("Access denied.")
+            return
+        rules = list_recurring_rules(config.storage_root)
+        if not rules:
+            await message.answer("No recurring rules.")
+            return
+        await message.answer("Recurring rules:\n" + "\n".join(_fmt_rule(r) for r in rules))
+
+    @router.message(Command("repeat_del"))
+    async def repeat_del(message: Message) -> None:
+        if not _is_owner(message, config):
+            await message.answer("Access denied.")
+            return
+        parts = (message.text or "").split(maxsplit=1)
+        if len(parts) < 2 or not parts[1].isdigit():
+            await message.answer("Usage: /repeat_del <id>")
+            return
+        ok = delete_recurring_rule(config.storage_root, int(parts[1]))
+        await message.answer("Deleted." if ok else "Rule not found.")
 
     @router.message(Command("inbox"))
     async def inbox(message: Message) -> None:

@@ -10,6 +10,9 @@
 - `tasks/inbox.md` — задачи без даты
 - `tasks/YYYY-MM-DD.md` — задачи на дату
 - `notes/YYYY-MM-DD.md` — быстрые заметки за день
+- `meta.json` — счётчики id (задачи и repeat rules)
+- `recurring_rules.json` — регулярные правила
+- `recurring_instances.json` — отметки, что правило уже сгенерировано на дату
 
 ## Формат файлов (MVP)
 

@@ -1,14 +1,19 @@
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from todo_bot.storage import (
     add_quick_note,
+    add_recurring_daily,
+    add_recurring_dow,
     add_task,
+    delete_recurring_rule,
     delete_task,
+    generate_recurring_tasks_for_date,
     list_inbox_tasks,
     list_quick_notes,
+    list_recurring_rules,
     list_tasks_for_date,
     list_tasks_next_days,
     move_task,
@@ -60,3 +65,42 @@ def test_list_tasks_next_days(tmp_path: Path) -> None:
     assert [t.text for t in items[0][1]] == ["d0"]
     assert items[1][1] == []
     assert [t.text for t in items[2][1]] == ["d2"]
+
+
+def test_recurring_daily_generation_is_idempotent(tmp_path: Path) -> None:
+    rule = add_recurring_daily(tmp_path, "daily task")
+    day = date(2026, 1, 15)
+
+    created1 = generate_recurring_tasks_for_date(tmp_path, day)
+    created2 = generate_recurring_tasks_for_date(tmp_path, day)
+
+    assert [t.text for t in created1] == ["daily task"]
+    assert created2 == []
+
+    tasks = list_tasks_for_date(tmp_path, day)
+    assert [t.text for t in tasks] == ["daily task"]
+
+    rules = list_recurring_rules(tmp_path)
+    assert [r.id for r in rules] == [rule.id]
+
+
+def test_recurring_dow_generation(tmp_path: Path) -> None:
+    base = date(2026, 1, 15)
+    monday = base - timedelta(days=base.weekday())
+    tuesday = monday + timedelta(days=1)
+
+    add_recurring_dow(tmp_path, "mon only", [0])
+    created_mon = generate_recurring_tasks_for_date(tmp_path, monday)
+    created_tue = generate_recurring_tasks_for_date(tmp_path, tuesday)
+
+    assert [t.text for t in created_mon] == ["mon only"]
+    assert created_tue == []
+
+
+def test_delete_recurring_rule(tmp_path: Path) -> None:
+    rule = add_recurring_daily(tmp_path, "to delete")
+    ok = delete_recurring_rule(tmp_path, rule.id)
+    assert ok is True
+    ok2 = delete_recurring_rule(tmp_path, rule.id)
+    assert ok2 is False
+    assert list_recurring_rules(tmp_path) == []
