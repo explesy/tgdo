@@ -4,6 +4,8 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 
+from .dotenv import load_dotenv
+
 
 @dataclass(frozen=True)
 class Config:
@@ -13,6 +15,9 @@ class Config:
 
 
 def load_config() -> Config:
+    env_file = Path(os.environ.get("ENV_FILE", ".env")).expanduser()
+    load_dotenv(env_file, override=False)
+
     bot_token = os.environ.get("BOT_TOKEN", "").strip()
     if not bot_token:
         raise RuntimeError("Missing env BOT_TOKEN")
@@ -33,4 +38,3 @@ def load_config() -> Config:
         owner_telegram_id=owner_telegram_id,
         storage_root=storage_root,
     )
-

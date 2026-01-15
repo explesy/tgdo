@@ -1,6 +1,9 @@
 # Telegram TODO Bot (Python + uv)
 
-Личный Telegram-бот для задач и быстрых заметок. Данные хранятся в Markdown в `./storage/` (на старте), позже можно вынести `STORAGE_ROOT` в общий репозиторий заметок.
+Личный Telegram-бот для задач и быстрых заметок.
+
+- Хранение: Markdown в `STORAGE_ROOT` (по умолчанию `./storage/`).
+- Конфиг/секреты: через env и/или `.env` файл (по умолчанию ищется `./.env`, можно указать `ENV_FILE`).
 
 ## Требования
 
@@ -9,25 +12,23 @@
 
 ## Быстрый старт
 
-1) Создать окружение и поставить зависимости:
+1) Установить зависимости:
 
 ```bash
 uv venv
 uv sync
 ```
 
-2) Запустить:
+2) Создать `.env` (можно скопировать из `.env.example`) и заполнить:
 
 ```bash
-export BOT_TOKEN="..."
-export OWNER_TELEGRAM_ID="123456789"
-uv run todo-bot
+cp .env.example .env
 ```
 
-По умолчанию данные пишутся в `./storage`. Можно переопределить:
+3) Запустить:
 
 ```bash
-export STORAGE_ROOT="./storage"
+uv run todo-bot
 ```
 
 ## UX
@@ -36,3 +37,8 @@ export STORAGE_ROOT="./storage"
 - Сообщение `!текст` → быстрая заметка.
 - Можно задать дату у задачи: `текст @YYYY-MM-DD`.
 
+## Тесты
+
+```bash
+uv run python -m unittest discover -s tests
+```

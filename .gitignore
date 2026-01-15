@@ -11,3 +11,5 @@ storage/
 
 # Build artifacts
 *.egg-info/
+
+.env
