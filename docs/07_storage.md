@@ -13,6 +13,8 @@
 - `meta.json` — счётчики id (задачи и repeat rules)
 - `recurring_rules.json` — регулярные правила
 - `recurring_instances.json` — отметки, что правило уже сгенерировано на дату
+- `notes_meta.json` — контекст заметок (chat_id/message_id)
+- `ui_state.json` — ожидание ввода для `Add task` / `Add note`
 
 ## Формат файлов (MVP)
 
