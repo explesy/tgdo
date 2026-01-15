@@ -119,18 +119,18 @@ def test_delete_recurring_rule(tmp_path: Path) -> None:
 def test_note_edit_delete(tmp_path: Path) -> None:
     note = add_quick_note(tmp_path, "original text", now=datetime(2026, 1, 15, 10, 0))
     assert note.id == 1
-    
+
     updated = edit_note(tmp_path, note.id, "updated text")
     assert updated is not None
     assert updated.text == "updated text"
     assert updated.id == note.id
-    
+
     items = list_quick_notes(tmp_path, day=date(2026, 1, 15), limit=10)
     assert any("updated text" in item for item in items)
-    
+
     ok = delete_note(tmp_path, note.id)
     assert ok is True
-    
+
     items2 = list_quick_notes(tmp_path, day=date(2026, 1, 15), limit=10)
     assert not any("updated text" in item for item in items2)
 
@@ -138,12 +138,12 @@ def test_note_edit_delete(tmp_path: Path) -> None:
 def test_note_context(tmp_path: Path) -> None:
     context = NoteContext(chat_id=12345, message_id=67890)
     note = add_quick_note(tmp_path, "note with context", context=context)
-    
+
     retrieved_context = get_note_context(tmp_path, note.id)
     assert retrieved_context is not None
     assert retrieved_context.chat_id == 12345
     assert retrieved_context.message_id == 67890
-    
+
     # Удаляем заметку и проверяем, что контекст тоже удален
     delete_note(tmp_path, note.id)
     retrieved_context2 = get_note_context(tmp_path, note.id)
@@ -154,18 +154,18 @@ def test_archive_done_tasks(tmp_path: Path) -> None:
     task1 = add_task(tmp_path, "task 1", due=date(2026, 1, 15))
     task2 = add_task(tmp_path, "task 2", due=date(2026, 1, 15))
     add_task(tmp_path, "task 3", due=date(2026, 1, 16))  # Не выполненная задача
-    
+
     # Отмечаем первые две как выполненные
     update_task_status(tmp_path, task1.id, done=True)
     update_task_status(tmp_path, task2.id, done=True)
-    
+
     # Проверяем архив за один день
     archive = list_done_tasks_range(tmp_path, start=date(2026, 1, 15), end=date(2026, 1, 15))
     assert len(archive) == 1
     assert archive[0][0] == date(2026, 1, 15)
     assert len(archive[0][1]) == 2
     assert {t.id for t in archive[0][1]} == {task1.id, task2.id}
-    
+
     # Проверяем архив за диапазон
     archive_range = list_done_tasks_range(tmp_path, start=date(2026, 1, 15), end=date(2026, 1, 16))
     assert len(archive_range) == 1  # Только один день с выполненными задачами
@@ -175,23 +175,23 @@ def test_cleanup_done_tasks(tmp_path: Path) -> None:
     # Используем дату, которая точно старше 30 дней
     old_date = date.today() - timedelta(days=60)
     recent_date = date.today()
-    
+
     # Создаем задачи на старую и новую даты
     old_task = add_task(tmp_path, "old task", due=old_date)
     recent_task = add_task(tmp_path, "recent task", due=recent_date)
-    
+
     # Отмечаем обе как выполненные
     update_task_status(tmp_path, old_task.id, done=True)
     update_task_status(tmp_path, recent_task.id, done=True)
-    
+
     # Cleanup с порогом 30 дней (старая задача должна удалиться)
     deleted = cleanup_done_tasks(tmp_path, older_than_days=30)
     assert deleted >= 1
-    
+
     # Проверяем, что старая задача удалена, а новая осталась
     tasks_old = list_tasks_for_date(tmp_path, old_date)
     tasks_recent = list_tasks_for_date(tmp_path, recent_date)
-    
+
     assert old_task.id not in {t.id for t in tasks_old}
     assert recent_task.id in {t.id for t in tasks_recent}
 
@@ -215,6 +215,6 @@ def test_cleanup_no_old_tasks(tmp_path: Path) -> None:
     recent_date = date.today()
     task = add_task(tmp_path, "recent task", due=recent_date)
     update_task_status(tmp_path, task.id, done=True)
-    
+
     deleted = cleanup_done_tasks(tmp_path, older_than_days=30)
     assert deleted == 0

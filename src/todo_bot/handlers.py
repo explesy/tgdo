@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 
 from aiogram import F, Router
 from aiogram.filters import Command
@@ -32,7 +32,18 @@ from .storage import (
     move_task,
     update_task_status,
 )
-from .ui import decode_task_callback, main_menu_keyboard, today_inline_keyboard
+from .ui import (
+    MENU_INBOX,
+    MENU_NEXT_7,
+    MENU_NOTES_TODAY,
+    MENU_REPEATS,
+    MENU_TODAY,
+    decode_task_callback,
+    decode_today_page_callback,
+    main_menu_keyboard,
+    paginate_tasks,
+    today_inline_keyboard,
+)
 
 DOW_ALIASES: dict[str, int] = {
     "mon": 0,
@@ -78,6 +89,18 @@ def _parse_dow_list(raw: str) -> list[int] | None:
 def make_router(config: Config) -> Router:
     router = Router()
 
+    async def show_tasks_for_date(message: Message, due: date, *, offset: int = 0) -> None:
+        tasks = list_tasks_for_date(config.storage_root, due)
+        if not tasks:
+            await message.answer(f"No tasks for {due.isoformat()}.")
+            return
+        page, _, _ = paginate_tasks(tasks=tasks, offset=offset)
+        body = "\n".join(_fmt_task_line(t.id, t.done, t.text) for t in page) if page else "(empty)"
+        await message.answer(
+            f"Tasks ({due.isoformat()}):\n{body}",
+            reply_markup=today_inline_keyboard(due=due, tasks=tasks, offset=offset),
+        )
+
     async def show_next_days(message: Message, days: int) -> None:
         start = date.today()
         for offset in range(days):
@@ -108,6 +131,13 @@ def make_router(config: Config) -> Router:
             reply_markup=main_menu_keyboard(),
         )
 
+    @router.message(Command("menu"))
+    async def menu(message: Message) -> None:
+        if not _is_owner(message, config):
+            await message.answer("Access denied.")
+            return
+        await message.answer("Menu:", reply_markup=main_menu_keyboard())
+
     @router.message(Command("help"))
     async def help_cmd(message: Message) -> None:
         if not _is_owner(message, config):
@@ -136,6 +166,7 @@ def make_router(config: Config) -> Router:
             "/note_del <id> — delete note\n"
             "/note_show <id> — show note\n"
             "/note_context <id> — show note context\n"
+            "/menu — show menu buttons\n"
             "\n"
             "Plain message → add task to inbox (supports `@YYYY-MM-DD` or `@DD.MM[.YYYY]`).\n"
             "`!text` → quick note."
@@ -148,15 +179,7 @@ def make_router(config: Config) -> Router:
             return
         due = date.today()
         generate_recurring_tasks_for_date(config.storage_root, due)
-        tasks = list_tasks_for_date(config.storage_root, due)
-        if not tasks:
-            await message.answer("No tasks for today.")
-            return
-        body = "\n".join(_fmt_task_line(t.id, t.done, t.text) for t in tasks)
-        await message.answer(
-            f"Today ({due.isoformat()}):\n{body}",
-            reply_markup=today_inline_keyboard(due=due, tasks=tasks),
-        )
+        await show_tasks_for_date(message, due, offset=0)
 
     @router.message(Command("tomorrow"))
     async def tomorrow_add(message: Message) -> None:
@@ -196,12 +219,7 @@ def make_router(config: Config) -> Router:
         if not due:
             await message.answer("Invalid date. Use YYYY-MM-DD or DD.MM[.YYYY].")
             return
-        tasks = list_tasks_for_date(config.storage_root, due)
-        if not tasks:
-            await message.answer(f"No tasks for {due.isoformat()}.")
-            return
-        body = "\n".join(_fmt_task_line(t.id, t.done, t.text) for t in tasks)
-        await message.answer(f"{due.isoformat()}:\n{body}")
+        await show_tasks_for_date(message, due, offset=0)
 
     @router.message(Command("next"))
     async def next_days(message: Message) -> None:
@@ -343,9 +361,7 @@ def make_router(config: Config) -> Router:
             return
         parts = (message.text or "").split(maxsplit=1)
         period = parts[1].strip() if len(parts) > 1 else "week"
-        
-        from datetime import timedelta
-        
+
         end_date = date.today()
         if period == "today":
             start_date = date.today()
@@ -362,17 +378,17 @@ def make_router(config: Config) -> Router:
             else:
                 await message.answer("Invalid period. Use: today, week, month, or YYYY-MM-DD")
                 return
-        
+
         items = list_done_tasks_range(config.storage_root, start=start_date, end=end_date)
         if not items:
             await message.answer(f"No completed tasks in archive ({period}).")
             return
-        
+
         lines: list[str] = [f"Archive ({period}):"]
         for day, tasks in items:
             lines.append(f"\n{day.isoformat()}:")
             lines.extend(_fmt_task_line(t.id, t.done, t.text) for t in tasks)
-        
+
         await message.answer("\n".join(lines))
 
     @router.message(Command("cleanup"))
@@ -384,7 +400,7 @@ def make_router(config: Config) -> Router:
         days = 30
         if len(parts) > 1 and parts[1].isdigit():
             days = max(1, int(parts[1]))
-        
+
         deleted_count = cleanup_done_tasks(config.storage_root, older_than_days=days)
         await message.answer(f"Cleaned up {deleted_count} completed tasks older than {days} days.")
 
@@ -397,7 +413,7 @@ def make_router(config: Config) -> Router:
         if len(text) < 2 or not text[1].strip():
             await message.answer("Usage: /note <text>")
             return
-        
+
         # Сохраняем контекст, если есть reply
         context = None
         if message.reply_to_message:
@@ -405,7 +421,7 @@ def make_router(config: Config) -> Router:
                 chat_id=message.reply_to_message.chat.id if message.reply_to_message.chat else None,
                 message_id=message.reply_to_message.message_id,
             )
-        
+
         note = add_quick_note(config.storage_root, text[1].strip(), context=context)
         await message.answer(f"Noted. (ID: {note.id})")
 
@@ -492,7 +508,9 @@ def make_router(config: Config) -> Router:
             parts_list.append(f"Message ID: {context.message_id}")
             # Формируем ссылку на сообщение
             if context.chat_id:
-                parts_list.append(f"Link: https://t.me/c/{str(context.chat_id)[4:]}/{context.message_id}")
+                parts_list.append(
+                    f"Link: https://t.me/c/{str(context.chat_id)[4:]}/{context.message_id}"
+                )
         await message.answer("\n".join(parts_list))
 
     @router.message()
@@ -504,19 +522,19 @@ def make_router(config: Config) -> Router:
         if not text:
             await message.answer("Send text.")
             return
-        if text == "Today":
+        if text == MENU_TODAY:
             await today(message)
             return
-        if text == "Inbox":
+        if text == MENU_INBOX:
             await inbox(message)
             return
-        if text == "Next 7 days":
+        if text == MENU_NEXT_7:
             await show_next_days(message, 7)
             return
-        if text == "Notes today":
+        if text == MENU_NOTES_TODAY:
             await notes_cmd(message)
             return
-        if text == "Repeats":
+        if text == MENU_REPEATS:
             await repeats(message)
             return
         if text.startswith("!"):
@@ -524,7 +542,9 @@ def make_router(config: Config) -> Router:
             context = None
             if message.reply_to_message:
                 context = NoteContext(
-                    chat_id=message.reply_to_message.chat.id if message.reply_to_message.chat else None,
+                    chat_id=message.reply_to_message.chat.id
+                    if message.reply_to_message.chat
+                    else None,
                     message_id=message.reply_to_message.message_id,
                 )
             note = add_quick_note(config.storage_root, text[1:].strip() or "…", context=context)
@@ -556,14 +576,37 @@ def make_router(config: Config) -> Router:
             return
 
         tasks = list_tasks_for_date(config.storage_root, parsed.due)
-        body = (
-            "\n".join(_fmt_task_line(t.id, t.done, t.text) for t in tasks) if tasks else "(empty)"
-        )
+        page, _, _ = paginate_tasks(tasks=tasks, offset=parsed.offset)
+        body = "\n".join(_fmt_task_line(t.id, t.done, t.text) for t in page) if page else "(empty)"
         message = query.message
         if isinstance(message, Message):
             await message.edit_text(
                 f"Tasks ({parsed.due.isoformat()}):\n{body}",
-                reply_markup=today_inline_keyboard(due=parsed.due, tasks=tasks),
+                reply_markup=today_inline_keyboard(
+                    due=parsed.due, tasks=tasks, offset=parsed.offset
+                ),
+            )
+        await query.answer("OK")
+
+    @router.callback_query(F.data.startswith("today:"))
+    async def today_page_callback(query: CallbackQuery) -> None:
+        if query.from_user.id != config.owner_telegram_id:
+            await query.answer("Access denied.", show_alert=True)
+            return
+        parsed = decode_today_page_callback(query.data or "")
+        if not parsed:
+            await query.answer("Invalid action.", show_alert=True)
+            return
+        tasks = list_tasks_for_date(config.storage_root, parsed.due)
+        page, _, _ = paginate_tasks(tasks=tasks, offset=parsed.offset)
+        body = "\n".join(_fmt_task_line(t.id, t.done, t.text) for t in page) if page else "(empty)"
+        message = query.message
+        if isinstance(message, Message):
+            await message.edit_text(
+                f"Tasks ({parsed.due.isoformat()}):\n{body}",
+                reply_markup=today_inline_keyboard(
+                    due=parsed.due, tasks=tasks, offset=parsed.offset
+                ),
             )
         await query.answer("OK")
 

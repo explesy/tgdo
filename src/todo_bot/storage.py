@@ -334,7 +334,7 @@ def add_quick_note(
     note_id = next_note_id(storage_root)
     path = notes_for_date_path(storage_root, now.date())
     append_line(path, f"- ({note_id}) {now.strftime('%H:%M')} {text}")
-    
+
     # Сохраняем контекст, если есть
     if context and (context.chat_id is not None or context.message_id is not None):
         meta = _read_notes_meta(storage_root)
@@ -343,7 +343,7 @@ def add_quick_note(
             "message_id": context.message_id,
         }
         _write_notes_meta(storage_root, meta)
-    
+
     return Note(id=note_id, text=text, created_at=now)
 
 
@@ -457,7 +457,9 @@ def parse_notes(lines: Iterable[str]) -> list[Note]:
                 # Парсим время для создания datetime
                 hour, minute = map(int, time_str.split(":"))
                 # Используем сегодняшнюю дату (точная дата не важна для парсинга)
-                created_at = datetime.now().replace(hour=hour, minute=minute, second=0, microsecond=0)
+                created_at = datetime.now().replace(
+                    hour=hour, minute=minute, second=0, microsecond=0
+                )
                 notes.append(Note(id=note_id, text=text, created_at=created_at))
             except (ValueError, IndexError):
                 continue
@@ -469,7 +471,9 @@ def parse_notes(lines: Iterable[str]) -> list[Note]:
                 time_str = match_old.group("time")
                 text = match_old.group("text")
                 hour, minute = map(int, time_str.split(":"))
-                created_at = datetime.now().replace(hour=hour, minute=minute, second=0, microsecond=0)
+                created_at = datetime.now().replace(
+                    hour=hour, minute=minute, second=0, microsecond=0
+                )
                 # Присваиваем временный ID для старых заметок
                 notes.append(Note(id=-1, text=text, created_at=created_at))
             except (ValueError, IndexError):
@@ -483,7 +487,7 @@ def find_note(storage_root: Path, note_id: int) -> NoteLocation | None:
     notes_dir = storage_root / "notes"
     if not notes_dir.exists():
         return None
-    
+
     for note_file in sorted(notes_dir.glob("*.md")):
         lines = read_lines(note_file)
         for index, line in enumerate(lines):
@@ -496,7 +500,9 @@ def find_note(storage_root: Path, note_id: int) -> NoteLocation | None:
                 time_str = match.group("time")
                 text = match.group("text")
                 hour, minute = map(int, time_str.split(":"))
-                created_at = datetime.now().replace(hour=hour, minute=minute, second=0, microsecond=0)
+                created_at = datetime.now().replace(
+                    hour=hour, minute=minute, second=0, microsecond=0
+                )
                 note = Note(id=note_id, text=text, created_at=created_at)
                 return NoteLocation(path=note_file, line_index=index, note=note)
             except (ValueError, IndexError):
@@ -524,13 +530,13 @@ def delete_note(storage_root: Path, note_id: int) -> bool:
     lines = read_lines(found.path)
     del lines[found.line_index]
     write_lines_atomic(found.path, lines)
-    
+
     # Удаляем контекст из метаданных
     meta = _read_notes_meta(storage_root)
     if str(note_id) in meta:
         del meta[str(note_id)]
         _write_notes_meta(storage_root, meta)
-    
+
     return True
 
 
@@ -585,20 +591,20 @@ def cleanup_done_tasks(storage_root: Path, older_than_days: int = 30) -> int:
     """Удаляет выполненные задачи старше указанного количества дней."""
     cutoff_date = date.today() - timedelta(days=older_than_days)
     deleted_count = 0
-    
+
     for path in _all_task_files(storage_root):
         lines = read_lines(path)
         new_lines: list[str] = []
         changed = False
-        
+
         for line in lines:
             match = TASK_LINE_RE.match(line)
             if not match:
                 new_lines.append(line)
                 continue
-            
+
             done = match.group("done").strip().lower() == "x"
-            
+
             # Если задача выполнена, проверяем дату файла
             if done:
                 # Пытаемся определить дату из имени файла
@@ -614,10 +620,10 @@ def cleanup_done_tasks(storage_root: Path, older_than_days: int = 30) -> int:
                             continue
                     except ValueError:
                         pass
-            
+
             new_lines.append(line)
-        
+
         if changed:
             write_lines_atomic(path, new_lines)
-    
+
     return deleted_count
