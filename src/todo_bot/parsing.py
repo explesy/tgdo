@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from datetime import date
+from datetime import date, time
 
 ISO_DATE_SUFFIX_RE = re.compile(r"^(?P<text>.*?)(?:\s+@(?P<date>\d{4}-\d{2}-\d{2}))\s*$")
 DOT_DATE_SUFFIX_RE = re.compile(
@@ -10,6 +10,8 @@ DOT_DATE_SUFFIX_RE = re.compile(
 
 ISO_DATE_RE = re.compile(r"^(?P<date>\d{4}-\d{2}-\d{2})$")
 DOT_DATE_RE = re.compile(r"^(?P<day>\d{2})\.(?P<month>\d{2})(?:\.(?P<year>\d{4}))?$")
+TIME_RE = re.compile(r"^(?P<hour>\d{2}):(?P<minute>\d{2})$")
+REMIND_TOKEN_RE = re.compile(r"(?:^|\s)remind:(?P<time>\d{2}:\d{2})(?:\s|$)", re.IGNORECASE)
 
 
 def parse_date(text: str, *, default_year: int | None = None) -> date | None:
@@ -58,3 +60,27 @@ def split_date_suffix(text: str) -> tuple[str, date | None]:
         + (f".{year_raw}" if year_raw else "")
     )
     return (match_dot.group("text").strip(), due) if due else (stripped, None)
+
+
+def parse_time(text: str) -> time | None:
+    stripped = text.strip()
+    match = TIME_RE.match(stripped)
+    if not match:
+        return None
+    hour = int(match.group("hour"))
+    minute = int(match.group("minute"))
+    if hour < 0 or hour > 23 or minute < 0 or minute > 59:
+        return None
+    return time(hour=hour, minute=minute)
+
+
+def split_remind_token(text: str) -> tuple[str, str | None, bool]:
+    stripped = text.strip()
+    match = REMIND_TOKEN_RE.search(stripped)
+    if not match:
+        return stripped, None, False
+    time_raw = match.group("time")
+    if parse_time(time_raw) is None:
+        return stripped, None, True
+    cleaned = (stripped[: match.start()] + " " + stripped[match.end() :]).strip()
+    return cleaned, time_raw, False

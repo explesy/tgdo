@@ -8,7 +8,7 @@ from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from .config import Config
-from .parsing import parse_date, split_date_suffix
+from .parsing import parse_date, split_date_suffix, split_remind_token
 from .storage import (
     NoteContext,
     PendingInput,
@@ -16,11 +16,13 @@ from .storage import (
     add_quick_note,
     add_recurring_daily,
     add_recurring_dow,
+    add_reminder,
     add_task,
     cleanup_done_tasks,
     clear_pending_input,
     delete_note,
     delete_recurring_rule,
+    delete_reminder,
     delete_task,
     edit_note,
     find_note,
@@ -32,6 +34,7 @@ from .storage import (
     list_inbox_tasks,
     list_quick_notes,
     list_recurring_rules,
+    list_reminders,
     list_tasks_for_date,
     list_tasks_next_days,
     move_task,
@@ -206,6 +209,7 @@ def make_router(config: Config) -> Router:
             "/today --open|--done — filtered view\n"
             "/tomorrow <text> — add task for tomorrow\n"
             "/add <text> — add task to inbox\n"
+            "/task <text> @YYYY-MM-DD|DD.MM[.YYYY] [remind:HH:MM] — add dated task\n"
             "/on YYYY-MM-DD|DD.MM[.YYYY] [--open|--done] — tasks for date\n"
             "/next [n] — tasks for next n days\n"
             "/inbox — tasks without date\n"
@@ -215,6 +219,8 @@ def make_router(config: Config) -> Router:
             "/del <id> — delete task\n"
             "/archive [today|week|month|YYYY-MM-DD|DD.MM[.YYYY]] — completed tasks\n"
             "/cleanup [days] — delete old completed tasks (default: 30)\n"
+            "/reminders — list active reminders\n"
+            "/remind_del <task_id> — delete reminder\n"
             "/repeat daily <text> — add daily recurring task\n"
             "/repeat dow mon,wed,fri <text> — add weekly recurring task\n"
             "/repeats — list recurring rules\n"
@@ -267,6 +273,37 @@ def make_router(config: Config) -> Router:
             return
         task = add_task(config.storage_root, parts[1].strip(), due=None)
         await message.answer(f"Added (inbox): {task.id}")
+
+    @router.message(Command("task"))
+    async def task_cmd(message: Message) -> None:
+        if not _is_owner(message, config):
+            await message.answer("Access denied.")
+            return
+        parts = (message.text or "").split(maxsplit=1)
+        if len(parts) < 2 or not parts[1].strip():
+            await message.answer("Usage: /task <text> @YYYY-MM-DD|DD.MM[.YYYY] [remind:HH:MM]")
+            return
+        raw = parts[1].strip()
+        cleaned, remind_time, invalid_remind = split_remind_token(raw)
+        if invalid_remind:
+            await message.answer("Invalid reminder time. Use remind:HH:MM (24h).")
+            return
+        cleaned, due = split_date_suffix(cleaned)
+        if due is None or not cleaned:
+            await message.answer("Usage: /task <text> @YYYY-MM-DD|DD.MM[.YYYY] [remind:HH:MM]")
+            return
+        task = add_task(config.storage_root, cleaned, due=due)
+        if remind_time:
+            add_reminder(
+                config.storage_root,
+                task.id,
+                due=due,
+                time_str=remind_time,
+                chat_id=message.chat.id,
+            )
+            await message.answer(f"Added ({due.isoformat()}): {task.id} with reminder.")
+            return
+        await message.answer(f"Added ({due.isoformat()}): {task.id}")
 
     @router.message(Command("on"))
     async def on_date(message: Message) -> None:
@@ -466,6 +503,35 @@ def make_router(config: Config) -> Router:
 
         deleted_count = cleanup_done_tasks(config.storage_root, older_than_days=days)
         await message.answer(f"Cleaned up {deleted_count} completed tasks older than {days} days.")
+
+    @router.message(Command("reminders"))
+    async def reminders_cmd(message: Message) -> None:
+        if not _is_owner(message, config):
+            await message.answer("Access denied.")
+            return
+        reminders = list_reminders(config.storage_root)
+        if not reminders:
+            await message.answer("No active reminders.")
+            return
+        lines: list[str] = ["Reminders:"]
+        for reminder in reminders:
+            found = find_task(config.storage_root, reminder.task_id)
+            text = found.task.text if found else "Task not found"
+            due_str = reminder.due.isoformat()
+            lines.append(f"- {due_str} {reminder.time} ({reminder.task_id}) {text}")
+        await message.answer("\n".join(lines))
+
+    @router.message(Command("remind_del"))
+    async def remind_del_cmd(message: Message) -> None:
+        if not _is_owner(message, config):
+            await message.answer("Access denied.")
+            return
+        parts = (message.text or "").split(maxsplit=1)
+        if len(parts) < 2 or not parts[1].isdigit():
+            await message.answer("Usage: /remind_del <task_id>")
+            return
+        ok = delete_reminder(config.storage_root, int(parts[1]))
+        await message.answer("Deleted." if ok else "Reminder not found.")
 
     @router.message(Command("note"))
     async def note_cmd(message: Message) -> None:

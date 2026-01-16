@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from .parsing import parse_time
+
 TASK_LINE_RE = re.compile(r"^- \[(?P<done>[ xX])\] \((?P<id>\d+)\) (?P<text>.+?)\s*$")
 NOTE_LINE_RE = re.compile(r"^- \((?P<id>\d+)\) (?P<time>\d{2}:\d{2}) (?P<text>.+?)\s*$")
 NOTE_LINE_OLD_RE = re.compile(r"^- (?P<time>\d{2}:\d{2}) (?P<text>.+?)\s*$")
@@ -24,6 +26,15 @@ class Task:
 class Note:
     id: int
     text: str
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class Reminder:
+    task_id: int
+    due: date
+    time: str
+    chat_id: int
     created_at: datetime
 
 
@@ -46,6 +57,10 @@ def notes_for_date_path(storage_root: Path, day: date) -> Path:
 
 def _meta_path(storage_root: Path) -> Path:
     return storage_root / "meta.json"
+
+
+def _reminders_path(storage_root: Path) -> Path:
+    return storage_root / "reminders.json"
 
 
 def _read_meta(storage_root: Path) -> dict:
@@ -95,6 +110,166 @@ def _write_json_atomic(path: Path, data: object) -> None:
     tmp_path = path.with_suffix(".tmp")
     tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp_path, path)
+
+
+def _read_reminders(storage_root: Path) -> list[object]:
+    path = _reminders_path(storage_root)
+    if not path.exists():
+        return []
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, list):
+        return []
+    return list(data)
+
+
+def _write_reminders(storage_root: Path, reminders: list[object]) -> None:
+    _write_json_atomic(_reminders_path(storage_root), reminders)
+
+
+def _reminder_from_dict(data: dict) -> Reminder | None:
+    task_id = data.get("task_id")
+    due_raw = data.get("due")
+    time_raw = data.get("time")
+    chat_id = data.get("chat_id")
+    created_at_raw = data.get("created_at")
+    if not isinstance(task_id, int):
+        return None
+    if not isinstance(due_raw, str):
+        return None
+    if not isinstance(time_raw, str):
+        return None
+    if not isinstance(chat_id, int):
+        return None
+    if not isinstance(created_at_raw, str):
+        return None
+    try:
+        due = date.fromisoformat(due_raw)
+    except ValueError:
+        return None
+    if parse_time(time_raw) is None:
+        return None
+    try:
+        created_at = datetime.fromisoformat(created_at_raw)
+    except ValueError:
+        return None
+    return Reminder(
+        task_id=task_id,
+        due=due,
+        time=time_raw,
+        chat_id=chat_id,
+        created_at=created_at,
+    )
+
+
+def _remind_at(reminder: Reminder) -> datetime:
+    parsed = parse_time(reminder.time)
+    if parsed is None:
+        return datetime.max
+    return datetime.combine(reminder.due, parsed)
+
+
+def list_reminders(storage_root: Path) -> list[Reminder]:
+    ensure_storage(storage_root)
+    raw = _read_reminders(storage_root)
+    reminders: list[Reminder] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        reminder = _reminder_from_dict(item)
+        if reminder:
+            reminders.append(reminder)
+    return sorted(reminders, key=_remind_at)
+
+
+def add_reminder(
+    storage_root: Path,
+    task_id: int,
+    *,
+    due: date,
+    time_str: str,
+    chat_id: int,
+    created_at: datetime | None = None,
+) -> Reminder:
+    ensure_storage(storage_root)
+    if parse_time(time_str) is None:
+        raise ValueError("Invalid reminder time")
+    created = created_at or datetime.now()
+    raw = _read_reminders(storage_root)
+    updated: list[object] = []
+    for item in raw:
+        if isinstance(item, dict) and item.get("task_id") == task_id:
+            continue
+        updated.append(item)
+    reminder = {
+        "task_id": task_id,
+        "due": due.isoformat(),
+        "time": time_str,
+        "chat_id": chat_id,
+        "created_at": created.isoformat(),
+    }
+    updated.append(reminder)
+    _write_reminders(storage_root, updated)
+    created_reminder = _reminder_from_dict(reminder)
+    if created_reminder is None:
+        raise RuntimeError("Failed to create reminder")
+    return created_reminder
+
+
+def update_reminder_due(storage_root: Path, task_id: int, *, new_due: date) -> bool:
+    ensure_storage(storage_root)
+    raw = _read_reminders(storage_root)
+    updated: list[object] = []
+    changed = False
+    for item in raw:
+        if isinstance(item, dict) and item.get("task_id") == task_id:
+            item2 = dict(item)
+            item2["due"] = new_due.isoformat()
+            updated.append(item2)
+            changed = True
+            continue
+        updated.append(item)
+    if changed:
+        _write_reminders(storage_root, updated)
+    return changed
+
+
+def delete_reminder(storage_root: Path, task_id: int) -> bool:
+    ensure_storage(storage_root)
+    raw = _read_reminders(storage_root)
+    updated: list[object] = []
+    deleted = False
+    for item in raw:
+        if isinstance(item, dict) and item.get("task_id") == task_id:
+            deleted = True
+            continue
+        updated.append(item)
+    if deleted:
+        _write_reminders(storage_root, updated)
+    return deleted
+
+
+def pop_due_reminders(storage_root: Path, *, now: datetime) -> list[Reminder]:
+    ensure_storage(storage_root)
+    raw = _read_reminders(storage_root)
+    kept: list[object] = []
+    due: list[Reminder] = []
+    changed = False
+    for item in raw:
+        if not isinstance(item, dict):
+            kept.append(item)
+            continue
+        reminder = _reminder_from_dict(item)
+        if reminder is None:
+            kept.append(item)
+            continue
+        if _remind_at(reminder) <= now:
+            due.append(reminder)
+            changed = True
+            continue
+        kept.append(item)
+    if changed:
+        _write_reminders(storage_root, kept)
+    return sorted(due, key=_remind_at)
 
 
 @dataclass(frozen=True)
@@ -448,6 +623,8 @@ def update_task_status(storage_root: Path, task_id: int, done: bool) -> TaskLoca
     prefix = "- [x]" if done else "- [ ]"
     lines[found.line_index] = f"{prefix} ({task_id}) {found.task.text}"
     write_lines_atomic(found.path, lines)
+    if done:
+        delete_reminder(storage_root, task_id)
     updated_task = Task(id=task_id, text=found.task.text, done=done)
     return TaskLocation(path=found.path, line_index=found.line_index, task=updated_task)
 
@@ -459,6 +636,7 @@ def delete_task(storage_root: Path, task_id: int) -> bool:
     lines = read_lines(found.path)
     del lines[found.line_index]
     write_lines_atomic(found.path, lines)
+    delete_reminder(storage_root, task_id)
     return True
 
 
@@ -472,6 +650,10 @@ def move_task(storage_root: Path, task_id: int, new_due: date | None) -> bool:
     new_path = tasks_for_date_path(storage_root, new_due) if new_due else inbox_path(storage_root)
     prefix = "- [x]" if found.task.done else "- [ ]"
     append_line(new_path, f"{prefix} ({task_id}) {found.task.text}")
+    if new_due is None:
+        delete_reminder(storage_root, task_id)
+    else:
+        update_reminder_due(storage_root, task_id, new_due=new_due)
     return True
 
 

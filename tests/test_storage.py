@@ -9,11 +9,13 @@ from todo_bot.storage import (
     add_quick_note,
     add_recurring_daily,
     add_recurring_dow,
+    add_reminder,
     add_task,
     cleanup_done_tasks,
     clear_pending_input,
     delete_note,
     delete_recurring_rule,
+    delete_reminder,
     delete_task,
     edit_note,
     generate_recurring_tasks_for_date,
@@ -23,9 +25,11 @@ from todo_bot.storage import (
     list_inbox_tasks,
     list_quick_notes,
     list_recurring_rules,
+    list_reminders,
     list_tasks_for_date,
     list_tasks_next_days,
     move_task,
+    pop_due_reminders,
     set_pending_input,
     update_task_status,
 )
@@ -198,6 +202,55 @@ def test_cleanup_done_tasks(tmp_path: Path) -> None:
 
     assert old_task.id not in {t.id for t in tasks_old}
     assert recent_task.id in {t.id for t in tasks_recent}
+
+
+def test_reminders_lifecycle(tmp_path: Path) -> None:
+    task = add_task(tmp_path, "hello", due=date(2026, 1, 15))
+    reminder = add_reminder(tmp_path, task.id, due=date(2026, 1, 15), time_str="09:30", chat_id=123)
+    assert reminder.task_id == task.id
+
+    items = list_reminders(tmp_path)
+    assert len(items) == 1
+    assert items[0].time == "09:30"
+
+    due = pop_due_reminders(tmp_path, now=datetime(2026, 1, 15, 9, 30))
+    assert [r.task_id for r in due] == [task.id]
+    assert list_reminders(tmp_path) == []
+
+
+def test_reminder_removed_on_done_and_delete(tmp_path: Path) -> None:
+    task = add_task(tmp_path, "hello", due=date(2026, 1, 15))
+    add_reminder(tmp_path, task.id, due=date(2026, 1, 15), time_str="09:30", chat_id=123)
+
+    update_task_status(tmp_path, task.id, done=True)
+    assert list_reminders(tmp_path) == []
+
+    task2 = add_task(tmp_path, "bye", due=date(2026, 1, 16))
+    add_reminder(tmp_path, task2.id, due=date(2026, 1, 16), time_str="10:00", chat_id=123)
+    delete_task(tmp_path, task2.id)
+    assert list_reminders(tmp_path) == []
+
+
+def test_reminder_updates_on_move(tmp_path: Path) -> None:
+    task = add_task(tmp_path, "hello", due=date(2026, 1, 15))
+    add_reminder(tmp_path, task.id, due=date(2026, 1, 15), time_str="09:30", chat_id=123)
+
+    move_task(tmp_path, task.id, new_due=date(2026, 1, 20))
+    reminders = list_reminders(tmp_path)
+    assert len(reminders) == 1
+    assert reminders[0].due == date(2026, 1, 20)
+
+    move_task(tmp_path, task.id, new_due=None)
+    assert list_reminders(tmp_path) == []
+
+
+def test_remind_del_removes_entry(tmp_path: Path) -> None:
+    task = add_task(tmp_path, "hello", due=date(2026, 1, 15))
+    add_reminder(tmp_path, task.id, due=date(2026, 1, 15), time_str="09:30", chat_id=123)
+
+    ok = delete_reminder(tmp_path, task.id)
+    assert ok is True
+    assert list_reminders(tmp_path) == []
 
 
 def test_note_without_context(tmp_path: Path) -> None:

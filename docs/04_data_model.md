@@ -32,6 +32,14 @@
 - `owner_telegram_user_id`
 - `active` (bool)
 
+## Reminder
+
+- `task_id`
+- `due_date` (date)
+- `time` (HH:MM)
+- `chat_id`
+- `created_at`
+
 ## RecurringInstance (опционально)
 
 Можно не хранить отдельно, а создавать `Task` при генерации.
