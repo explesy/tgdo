@@ -13,6 +13,7 @@ from .storage import (
     NoteContext,
     PendingInput,
     RecurringRule,
+    TaskLocation,
     add_quick_note,
     add_recurring_daily,
     add_recurring_dow,
@@ -50,11 +51,20 @@ from .ui import (
     MENU_NOTES_TODAY,
     MENU_REPEATS,
     MENU_TODAY,
+    VIEW_DATE,
+    VIEW_INBOX,
+    VIEW_RANGE,
+    TaskEntry,
+    ViewContext,
+    calendar_keyboard,
+    decode_calendar_callback,
     decode_task_callback,
     decode_today_page_callback,
     decode_ui_callback,
     main_menu_keyboard,
     paginate_tasks,
+    remind_menu_keyboard,
+    task_menu_keyboard,
     today_inline_keyboard,
 )
 
@@ -76,6 +86,13 @@ def _is_owner(message: Message, config: Config) -> bool:
 def _fmt_task_line(task_id: int, done: bool, text: str) -> str:
     box = "x" if done else " "
     return f"- [{box}] ({task_id}) {text}"
+
+
+def _fmt_task_entry(entry: TaskEntry, *, show_due: bool) -> str:
+    line = _fmt_task_line(entry.task.id, entry.task.done, entry.task.text)
+    if show_due and entry.due:
+        return f"{line} @{entry.due.isoformat()}"
+    return line
 
 
 def _fmt_rule(rule: RecurringRule) -> str:
@@ -112,61 +129,91 @@ def make_router(config: Config) -> Router:
                 return FILTER_ALL
         return FILTER_ALL
 
-    def _apply_filter(tasks: list, flt: str) -> list:
+    def _apply_filter(entries: list[TaskEntry], flt: str) -> list[TaskEntry]:
         if flt == FILTER_OPEN:
-            return [t for t in tasks if not t.done]
+            return [e for e in entries if not e.task.done]
         if flt == FILTER_DONE:
-            return [t for t in tasks if t.done]
-        return tasks
+            return [e for e in entries if e.task.done]
+        return entries
 
-    def _render_tasks_view(*, due: date, flt: str, offset: int) -> tuple[str, InlineKeyboardMarkup]:
-        tasks_all = list_tasks_for_date(config.storage_root, due)
-        tasks_filtered = _apply_filter(tasks_all, flt)
+    def _task_due_from_location(found: TaskLocation) -> date | None:
+        if found.path.name == "inbox.md":
+            return None
+        try:
+            return date.fromisoformat(found.path.stem)
+        except ValueError:
+            return None
 
+    def _collect_entries(view: ViewContext) -> tuple[list[TaskEntry], list]:
+        entries: list[TaskEntry] = []
+        tasks_all: list = []
+        if view.kind == VIEW_DATE:
+            if view.date is None:
+                return [], []
+            if view.date == date.today():
+                generate_recurring_tasks_for_date(config.storage_root, view.date)
+            tasks = list_tasks_for_date(config.storage_root, view.date)
+            entries = [TaskEntry(task=t, due=view.date) for t in tasks]
+            tasks_all = tasks
+        elif view.kind == VIEW_INBOX:
+            tasks = list_inbox_tasks(config.storage_root)
+            entries = [TaskEntry(task=t, due=None) for t in tasks]
+            tasks_all = tasks
+        elif view.kind == VIEW_RANGE:
+            start = view.date or date.today()
+            for offset in range(max(0, view.days)):
+                day = date.fromordinal(start.toordinal() + offset)
+                generate_recurring_tasks_for_date(config.storage_root, day)
+            items = list_tasks_next_days(config.storage_root, start=start, days=view.days)
+            for day, tasks in items:
+                for task in tasks:
+                    entries.append(TaskEntry(task=task, due=day))
+                    tasks_all.append(task)
+        return entries, tasks_all
+
+    def _view_header(view: ViewContext, total: int, open_count: int, done_count: int) -> str:
+        if view.kind == VIEW_DATE and view.date:
+            title = "Today" if view.date == date.today() else view.date.isoformat()
+            header = f"Tasks ({title}) — {total} total ({open_count} open, {done_count} done)"
+        elif view.kind == VIEW_INBOX:
+            header = f"Inbox — {total} total ({open_count} open, {done_count} done)"
+        else:
+            start = view.date or date.today()
+            header = (
+                f"Next {view.days} days (from {start.isoformat()}) — "
+                f"{total} total ({open_count} open, {done_count} done)"
+            )
+        if view.flt != FILTER_ALL:
+            header += f" — view: {view.flt}"
+        return header
+
+    def _render_tasks_view(view: ViewContext) -> tuple[str, InlineKeyboardMarkup, int, int, int]:
+        entries_all, tasks_all = _collect_entries(view)
         open_count = sum(1 for t in tasks_all if not t.done)
         done_count = sum(1 for t in tasks_all if t.done)
-        header = f"Tasks ({due.isoformat()}) — {len(tasks_all)} total ({open_count} open, {done_count} done)"
-        if flt != FILTER_ALL:
-            header += f" — view: {flt}"
+        filtered = _apply_filter(entries_all, view.flt)
+        page, _, _ = paginate_tasks(tasks=filtered, offset=view.offset)
+        if view.kind == VIEW_RANGE:
+            body = "\n".join(_fmt_task_entry(e, show_due=True) for e in page) if page else "(empty)"
+        else:
+            body = (
+                "\n".join(_fmt_task_entry(e, show_due=False) for e in page) if page else "(empty)"
+            )
+        header = _view_header(view, len(tasks_all), open_count, done_count)
+        markup = today_inline_keyboard(tasks=filtered, view=view)
+        return f"{header}\n{body}", markup, len(tasks_all), open_count, done_count
 
-        page, _, _ = paginate_tasks(tasks=tasks_filtered, offset=offset)
-        body = "\n".join(_fmt_task_line(t.id, t.done, t.text) for t in page) if page else "(empty)"
-
-        markup = today_inline_keyboard(due=due, tasks=tasks_filtered, offset=offset, flt=flt)
-        return f"{header}\n{body}", markup
-
-    async def show_tasks_for_date(
-        message: Message, due: date, *, flt: str = FILTER_ALL, offset: int = 0
-    ) -> None:
-        text, markup = _render_tasks_view(due=due, flt=flt, offset=offset)
+    async def show_tasks_view(message: Message, view: ViewContext) -> None:
+        text, markup, _, _, _ = _render_tasks_view(view)
         await message.answer(text, reply_markup=markup)
 
-    async def edit_tasks_for_date(
-        message: Message, due: date, *, flt: str = FILTER_ALL, offset: int = 0
-    ) -> None:
-        text, markup = _render_tasks_view(due=due, flt=flt, offset=offset)
+    async def edit_tasks_view(message: Message, view: ViewContext) -> None:
+        text, markup, _, _, _ = _render_tasks_view(view)
         try:
             await message.edit_text(text, reply_markup=markup)
         except TelegramBadRequest as exc:
             if "message is not modified" not in str(exc):
                 raise
-
-    async def show_next_days(message: Message, days: int) -> None:
-        start = date.today()
-        for offset in range(days):
-            day = date.fromordinal(start.toordinal() + offset)
-            generate_recurring_tasks_for_date(config.storage_root, day)
-        items = list_tasks_next_days(config.storage_root, start=start, days=days)
-        lines: list[str] = [f"Next {days} days (from {start.isoformat()}):"]
-        for day, tasks in items:
-            if not tasks:
-                continue
-            lines.append(f"\n{day.isoformat()}:")
-            lines.extend(_fmt_task_line(t.id, t.done, t.text) for t in tasks)
-        if len(lines) == 1:
-            await message.answer("No scheduled tasks in that range.")
-            return
-        await message.answer("\n".join(lines))
 
     @router.message(Command("start"))
     async def start(message: Message) -> None:
@@ -211,8 +258,8 @@ def make_router(config: Config) -> Router:
             "/add <text> — add task to inbox\n"
             "/task <text> @YYYY-MM-DD|DD.MM[.YYYY] [remind:HH:MM] — add dated task\n"
             "/on YYYY-MM-DD|DD.MM[.YYYY] [--open|--done] — tasks for date\n"
-            "/next [n] — tasks for next n days\n"
-            "/inbox — tasks without date\n"
+            "/next [n] [--open|--done] — tasks for next n days\n"
+            "/inbox [--open|--done] — tasks without date\n"
             "/done <id> — mark done\n"
             "/undo <id> — mark open\n"
             "/move <id> YYYY-MM-DD|DD.MM[.YYYY] — move task\n"
@@ -244,10 +291,10 @@ def make_router(config: Config) -> Router:
             await message.answer("Access denied.")
             return
         due = date.today()
-        generate_recurring_tasks_for_date(config.storage_root, due)
         tokens = (message.text or "").split()
         flt = _parse_filter_flag(tokens[1:])
-        await show_tasks_for_date(message, due, flt=flt, offset=0)
+        view = ViewContext(kind=VIEW_DATE, date=due, days=0, offset=0, flt=flt)
+        await show_tasks_view(message, view)
 
     @router.message(Command("tomorrow"))
     async def tomorrow_add(message: Message) -> None:
@@ -319,18 +366,23 @@ def make_router(config: Config) -> Router:
             await message.answer("Invalid date. Use YYYY-MM-DD or DD.MM[.YYYY].")
             return
         flt = _parse_filter_flag(tokens[2:])
-        await show_tasks_for_date(message, due, flt=flt, offset=0)
+        view = ViewContext(kind=VIEW_DATE, date=due, days=0, offset=0, flt=flt)
+        await show_tasks_view(message, view)
 
     @router.message(Command("next"))
     async def next_days(message: Message) -> None:
         if not _is_owner(message, config):
             await message.answer("Access denied.")
             return
-        parts = (message.text or "").split(maxsplit=1)
+        tokens = (message.text or "").split()
         days = 7
-        if len(parts) == 2 and parts[1].isdigit():
-            days = max(1, min(31, int(parts[1])))
-        await show_next_days(message, days)
+        if len(tokens) >= 2 and tokens[1].isdigit():
+            days = max(1, min(31, int(tokens[1])))
+            flt = _parse_filter_flag(tokens[2:])
+        else:
+            flt = _parse_filter_flag(tokens[1:])
+        view = ViewContext(kind=VIEW_RANGE, date=date.today(), days=days, offset=0, flt=flt)
+        await show_tasks_view(message, view)
 
     @router.message(Command("repeat"))
     async def repeat(message: Message) -> None:
@@ -389,12 +441,10 @@ def make_router(config: Config) -> Router:
         if not _is_owner(message, config):
             await message.answer("Access denied.")
             return
-        tasks = list_inbox_tasks(config.storage_root)
-        if not tasks:
-            await message.answer("Inbox is empty.")
-            return
-        body = "\n".join(_fmt_task_line(t.id, t.done, t.text) for t in tasks)
-        await message.answer(f"Inbox:\n{body}")
+        tokens = (message.text or "").split()
+        flt = _parse_filter_flag(tokens[1:])
+        view = ViewContext(kind=VIEW_INBOX, date=None, days=0, offset=0, flt=flt)
+        await show_tasks_view(message, view)
 
     @router.message(Command("done"))
     async def done(message: Message) -> None:
@@ -657,12 +707,10 @@ def make_router(config: Config) -> Router:
                 clear_pending_input(config.storage_root, user_id=message.from_user.id)
                 if pending.kind == "add_task":
                     cleaned, due_override = split_date_suffix(text)
-                    if due_override is not None:
-                        due = due_override
-                    else:
-                        due = pending.due
+                    due = due_override if due_override is not None else pending.due
                     task = add_task(config.storage_root, cleaned, due=due)
-                    await message.answer(f"Added ({due.isoformat()}): {task.id}")
+                    where = due.isoformat() if due else "inbox"
+                    await message.answer(f"Added ({where}): {task.id}")
                     return
                 if pending.kind == "add_note":
                     context = None
@@ -683,7 +731,8 @@ def make_router(config: Config) -> Router:
             await inbox(message)
             return
         if text == MENU_NEXT_7:
-            await show_next_days(message, 7)
+            view = ViewContext(kind=VIEW_RANGE, date=date.today(), days=7, offset=0, flt=FILTER_ALL)
+            await show_tasks_view(message, view)
             return
         if text == MENU_NOTES_TODAY:
             await notes_cmd(message)
@@ -721,6 +770,102 @@ def make_router(config: Config) -> Router:
             return
 
         message = query.message
+        view = parsed.view
+
+        def _task_menu_text(found: TaskLocation, due: date | None) -> str:
+            base = f"Task ({found.task.id}) — {found.task.text}"
+            if due:
+                return f"{base}\nDue: {due.isoformat()}"
+            return base
+
+        if parsed.action == "menu":
+            found = find_task(config.storage_root, parsed.task_id)
+            if not found:
+                await query.answer("Task not found.", show_alert=True)
+                return
+            due = _task_due_from_location(found)
+            if isinstance(message, Message):
+                await message.edit_text(
+                    _task_menu_text(found, due),
+                    reply_markup=task_menu_keyboard(task_id=parsed.task_id, view=view),
+                )
+            await query.answer("OK")
+            return
+
+        if parsed.action == "remind_menu":
+            found = find_task(config.storage_root, parsed.task_id)
+            if not found:
+                await query.answer("Task not found.", show_alert=True)
+                return
+            due = _task_due_from_location(found)
+            if due is None:
+                await query.answer("Task has no date. Move it to a date first.", show_alert=True)
+                return
+            if isinstance(message, Message):
+                await message.edit_text(
+                    f"Reminder for task ({found.task.id}): {found.task.text}\nDue: {due.isoformat()}",
+                    reply_markup=remind_menu_keyboard(task_id=parsed.task_id, view=view),
+                )
+            await query.answer("OK")
+            return
+
+        if parsed.action == "back":
+            if isinstance(message, Message):
+                await edit_tasks_view(message, view)
+            await query.answer("OK")
+            return
+
+        if parsed.action == "move_pick":
+            found = find_task(config.storage_root, parsed.task_id)
+            if not found:
+                await query.answer("Task not found.", show_alert=True)
+                return
+            due = _task_due_from_location(found) or date.today()
+            if isinstance(message, Message):
+                await message.edit_text(
+                    f"Pick date for task ({found.task.id}): {found.task.text}",
+                    reply_markup=calendar_keyboard(
+                        mode="mv",
+                        task_id=parsed.task_id,
+                        view=view,
+                        year=due.year,
+                        month=due.month,
+                    ),
+                )
+            await query.answer("OK")
+            return
+
+        if parsed.action.startswith("remind_") or parsed.action == "remind_clear":
+            found = find_task(config.storage_root, parsed.task_id)
+            if not found:
+                await query.answer("Task not found.", show_alert=True)
+                return
+            due = _task_due_from_location(found)
+            if due is None:
+                await query.answer("Task has no date. Move it to a date first.", show_alert=True)
+                return
+            if parsed.action == "remind_clear":
+                delete_reminder(config.storage_root, parsed.task_id)
+            else:
+                time_map = {
+                    "remind_0900": "09:00",
+                    "remind_1200": "12:00",
+                    "remind_1800": "18:00",
+                }
+                time_str = time_map.get(parsed.action)
+                if time_str and isinstance(message, Message):
+                    add_reminder(
+                        config.storage_root,
+                        parsed.task_id,
+                        due=due,
+                        time_str=time_str,
+                        chat_id=message.chat.id,
+                    )
+            if isinstance(message, Message):
+                await edit_tasks_view(message, view)
+            await query.answer("OK")
+            return
+
         ok = True
         if parsed.action in {"done", "undo"}:
             updated = update_task_status(
@@ -736,7 +881,8 @@ def make_router(config: Config) -> Router:
             if not found:
                 ok = False
             else:
-                add_task(config.storage_root, found.task.text, due=parsed.due)
+                due = _task_due_from_location(found)
+                add_task(config.storage_root, found.task.text, due=due)
         elif parsed.action == "move_today":
             ok = move_task(config.storage_root, parsed.task_id, new_due=date.today())
         elif parsed.action == "move_tomorrow":
@@ -755,7 +901,7 @@ def make_router(config: Config) -> Router:
             return
 
         if isinstance(message, Message):
-            await edit_tasks_for_date(message, parsed.due, flt=parsed.flt, offset=parsed.offset)
+            await edit_tasks_view(message, view)
         await query.answer("OK")
 
     @router.callback_query(F.data.startswith("today:"))
@@ -769,8 +915,71 @@ def make_router(config: Config) -> Router:
             return
         message = query.message
         if isinstance(message, Message):
-            await edit_tasks_for_date(message, parsed.due, flt=parsed.flt, offset=parsed.offset)
+            await edit_tasks_view(message, parsed.view)
         await query.answer("OK")
+
+    @router.callback_query(F.data.startswith("cal:"))
+    async def calendar_callback(query: CallbackQuery) -> None:
+        if query.from_user.id != config.owner_telegram_id:
+            await query.answer("Access denied.", show_alert=True)
+            return
+        parsed = decode_calendar_callback(query.data or "")
+        if not parsed:
+            await query.answer("Invalid action.", show_alert=True)
+            return
+        message = query.message
+        if parsed.action == "noop":
+            await query.answer("OK")
+            return
+        if parsed.action in {"prev", "next"}:
+            month = parsed.month - 1 if parsed.action == "prev" else parsed.month + 1
+            year = parsed.year
+            if month < 1:
+                month = 12
+                year -= 1
+            if month > 12:
+                month = 1
+                year += 1
+            if isinstance(message, Message):
+                text = "Pick date" if parsed.mode == "view" else "Pick date to move task"
+                await message.edit_text(
+                    text,
+                    reply_markup=calendar_keyboard(
+                        mode=parsed.mode,
+                        task_id=parsed.task_id,
+                        view=parsed.view,
+                        year=year,
+                        month=month,
+                    ),
+                )
+            await query.answer("OK")
+            return
+        if parsed.action == "pick":
+            try:
+                picked = date(parsed.year, parsed.month, parsed.day)
+            except ValueError:
+                await query.answer("Invalid date.", show_alert=True)
+                return
+            if parsed.mode == "view":
+                new_view = ViewContext(
+                    kind=VIEW_DATE, date=picked, days=0, offset=0, flt=parsed.view.flt
+                )
+                if isinstance(message, Message):
+                    await edit_tasks_view(message, new_view)
+                await query.answer("OK")
+                return
+            found = find_task(config.storage_root, parsed.task_id)
+            if not found:
+                await query.answer("Task not found.", show_alert=True)
+                return
+            ok = move_task(config.storage_root, parsed.task_id, new_due=picked)
+            if not ok:
+                await query.answer("Task not found.", show_alert=True)
+                return
+            if isinstance(message, Message):
+                await edit_tasks_view(message, parsed.view)
+            await query.answer("OK")
+            return
 
     @router.callback_query(F.data.startswith("ui:"))
     async def ui_callback(query: CallbackQuery) -> None:
@@ -782,9 +991,10 @@ def make_router(config: Config) -> Router:
             await query.answer("Invalid action.", show_alert=True)
             return
         message = query.message
+        view = parsed.view
 
         if parsed.action == "stats":
-            tasks_all = list_tasks_for_date(config.storage_root, parsed.due)
+            _, tasks_all = _collect_entries(view)
             open_count = sum(1 for t in tasks_all if not t.done)
             done_count = sum(1 for t in tasks_all if t.done)
             await query.answer(
@@ -793,10 +1003,11 @@ def make_router(config: Config) -> Router:
             return
 
         if parsed.action == "add_task":
+            due = view.date if view.kind == VIEW_DATE else None
             set_pending_input(
                 config.storage_root,
                 user_id=query.from_user.id,
-                pending=PendingInput(kind="add_task", due=parsed.due),
+                pending=PendingInput(kind="add_task", due=due),
             )
             await query.answer("Send task text (you can add @date).", show_alert=True)
             return
@@ -805,13 +1016,13 @@ def make_router(config: Config) -> Router:
             set_pending_input(
                 config.storage_root,
                 user_id=query.from_user.id,
-                pending=PendingInput(kind="add_note", due=parsed.due),
+                pending=PendingInput(kind="add_note", due=view.date),
             )
             await query.answer("Send note text.", show_alert=True)
             return
 
         if parsed.action.startswith("filter_"):
-            new_flt = parsed.flt
+            new_flt = view.flt
             if parsed.action == "filter_all":
                 new_flt = FILTER_ALL
             elif parsed.action == "filter_open":
@@ -819,13 +1030,38 @@ def make_router(config: Config) -> Router:
             elif parsed.action == "filter_done":
                 new_flt = FILTER_DONE
             if isinstance(message, Message):
-                await edit_tasks_for_date(message, parsed.due, flt=new_flt, offset=0)
+                await edit_tasks_view(
+                    message,
+                    ViewContext(
+                        kind=view.kind,
+                        date=view.date,
+                        days=view.days,
+                        offset=0,
+                        flt=new_flt,
+                    ),
+                )
             await query.answer("OK")
             return
 
         if parsed.action == "refresh":
             if isinstance(message, Message):
-                await edit_tasks_for_date(message, parsed.due, flt=parsed.flt, offset=parsed.offset)
+                await edit_tasks_view(message, view)
+            await query.answer("OK")
+            return
+
+        if parsed.action == "pick_date":
+            if isinstance(message, Message):
+                base = view.date or date.today()
+                await message.edit_text(
+                    "Pick date",
+                    reply_markup=calendar_keyboard(
+                        mode="view",
+                        task_id=0,
+                        view=view,
+                        year=base.year,
+                        month=base.month,
+                    ),
+                )
             await query.answer("OK")
             return
 

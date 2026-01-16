@@ -291,6 +291,12 @@ def test_pending_input_roundtrip(tmp_path: Path) -> None:
     clear_pending_input(tmp_path, user_id=1)
     assert get_pending_input(tmp_path, user_id=1) is None
 
+    set_pending_input(tmp_path, user_id=1, pending=PendingInput(kind="add_task", due=None))
+    pending2 = get_pending_input(tmp_path, user_id=1)
+    assert pending2 is not None
+    assert pending2.kind == "add_task"
+    assert pending2.due is None
+
 
 def test_quick_notes_old_format_supported(tmp_path: Path) -> None:
     path = tmp_path / "notes" / "2026-01-15.md"

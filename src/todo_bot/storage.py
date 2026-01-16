@@ -275,7 +275,7 @@ def pop_due_reminders(storage_root: Path, *, now: datetime) -> list[Reminder]:
 @dataclass(frozen=True)
 class PendingInput:
     kind: str  # "add_task" | "add_note"
-    due: date
+    due: date | None
 
 
 def _ui_state_path(storage_root: Path) -> Path:
@@ -295,7 +295,11 @@ def get_pending_input(storage_root: Path, *, user_id: int) -> PendingInput | Non
         return None
     kind = raw.get("kind")
     due_raw = raw.get("due")
-    if kind not in {"add_task", "add_note"} or not isinstance(due_raw, str):
+    if kind not in {"add_task", "add_note"}:
+        return None
+    if due_raw is None:
+        return PendingInput(kind=str(kind), due=None)
+    if not isinstance(due_raw, str):
         return None
     try:
         due = date.fromisoformat(due_raw)
@@ -312,7 +316,10 @@ def set_pending_input(storage_root: Path, *, user_id: int, pending: PendingInput
         current = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(current, dict):
             data = dict(current)
-    data[str(user_id)] = {"kind": pending.kind, "due": pending.due.isoformat()}
+    data[str(user_id)] = {
+        "kind": pending.kind,
+        "due": pending.due.isoformat() if pending.due else None,
+    }
     _write_json_atomic(path, data)
 
 
